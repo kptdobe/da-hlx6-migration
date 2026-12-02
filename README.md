@@ -108,6 +108,9 @@ summary, and saved as `activityLog.directory` in the JSON report.
 tail -n 50 -F analysis/<report-name>.json.logs/current.jsonl
 ```
 
+LLM agents running migrations must use this log instead of redirecting console
+output, so a human can follow the run; see [AGENTS.md](AGENTS.md).
+
 Logs are written immediately as JSON Lines, independently of console/UI
 throttling. Each record has a UTC `timestamp`, increasing `sequence` and `type`.
 They include stage starts/completions/failures, listing and source-entry progress,
