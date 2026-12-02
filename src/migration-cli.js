@@ -14,6 +14,7 @@ import { createProgress, formatMigrationSummary } from './progress.js';
 import { readOnlyClient, readOnlyFetch } from './production-dry-run.js';
 import { normalizeIgnoredFolders, selectMigrationEntries } from './migration-selection.js';
 import { createAwsAuth } from './aws-auth.js';
+import { createMigrationLog } from './migration-log.js';
 
 const SAMPLE = Object.freeze({
   org: 'kptdobe', daSite: 'sample-content-da', hlx6Site: 'sample-content-hlx6-migrated',
@@ -177,9 +178,17 @@ export async function migrateCli(args, {
     `migration-${daOrg}-${daSite}-to-${org}-${hlx6Site}-${startedAt.replaceAll(':', '-')}.json`);
   await fs.mkdir(path.dirname(out), { recursive: true });
   const reportFile = await fs.open(out, 'wx', 0o600);
-  const progress = suppliedProgress || createProgress();
+  let activityLog;
+  try {
+    activityLog = createMigrationLog(out);
+  } catch (error) {
+    await reportFile.close();
+    throw error;
+  }
+  const progress = createProgress({ delegate: suppliedProgress, onEvent: (event) => activityLog.write(event) });
   const report = {
     source, target, dryRun: !execute, overwrite: Boolean(values.overwrite), startedAt,
+    activityLog: { directory: activityLog.directory, format: 'jsonl', maxFileBytes: activityLog.maxFileBytes },
     resume: Boolean(values.resume),
     validation: fullValidation ? 'full' : 'inventory',
     concurrency, listingConcurrency, retryMode: 'adaptive', blockers: [], warnings: [],
@@ -194,6 +203,8 @@ export async function migrateCli(args, {
     ] }),
   };
   try {
+    activityLog.write({ type: 'run', status: 'started', source, target, dryRun: !execute, validation: report.validation, ignoredFolders });
+    progress.log(`Activity logs: ${activityLog.directory} (follow current.jsonl; rotation at ${activityLog.maxFileBytes} bytes)`);
     progress.summary(`${execute ? 'EXECUTE' : 'DRY RUN; remote writes disabled'}; validation=${report.validation}; downloads=${fullValidation ? concurrency : 'disabled'}; listing=${listingConcurrency}; adaptive retries`, {
       org: daOrg, repo: daSite, bucket: BACKENDS.da.bucket,
     }, { org, repo: hlx6Site, bucket: BACKENDS.hlx6.bucket });
@@ -278,7 +289,10 @@ export async function migrateCli(args, {
           report.folderExclusionMetadataReads += 1;
           return (await headObject(client, BACKENDS.da.bucket, key)).metadata;
         },
-        onExcluded,
+        onExcluded: (entry) => {
+          onExcluded(entry);
+          progress.onProgress({ phase: 'Excluding source entries', ...entry, status: entry.reason });
+        },
       });
     };
     let entries;
@@ -376,13 +390,13 @@ export async function migrateCli(args, {
     }
     report.preflight = await progress.run('Checking source preflight', () => preflight(entries));
     if (!report.preflight.ok) throw new Error('Source preflight has blocking checks; see report');
-    const plan = await progress.run('Building migration plan', () => buildMigrationPlan(entries, scope));
+    const plan = await progress.run('Building migration plan', () => buildMigrationPlan(entries, scope, { onProgress: progress.onProgress }));
     report.excluded.push(...plan.excluded);
     report.warnings.push(...plan.warnings);
     report.urlRewrites = plan.urlRewrites;
     report.plannedObjects = plan.objects.map(({ key, sourceKey, kind }) => ({ key, sourceKey, kind }));
     progress.log(`Plan: ${plan.objects.length} objects; ${plan.excluded.length} excluded; ${plan.warnings.length} warnings`);
-    for (const { key, reason } of plan.excluded.filter((entry) => entry.reason === 'unsupported-extension')) {
+    for (const { key, kind, reason = kind } of plan.excluded) {
       progress.log(`SKIPPED ${reason}: ${key}`);
     }
     for (const failure of plan.warnings.find(({ id }) => id === 'malformed-audit-records')?.items || []) {
@@ -432,6 +446,7 @@ export async function migrateCli(args, {
   } catch (error) {
     report.blockers.push(error.message);
     if (error.storageError) report.storageError = error.storageError;
+    progress.onProgress({ phase: 'Migration', status: 'blocked', error: error.message, stack: error.stack, key: error.storageError?.key });
     progress.log(`Blocked: ${error.message}`);
   } finally {
     if (report.imageErrors?.length) {
@@ -441,17 +456,24 @@ export async function migrateCli(args, {
         description: 'Failed image fetches/uploads retained their references, with same-site DA URLs rewritten to the source API',
         count: report.imageErrors.length, items: report.imageErrors,
       });
-      progress.log(`Image errors: ${report.imageErrors.length}; see report for retained or rewritten source URLs`);
     }
     report.finishedAt = new Date().toISOString();
     try {
-      await reportFile.writeFile(JSON.stringify(report, null, 2));
-    } finally {
-      await reportFile.close();
+      await reportFile.writeFile(JSON.stringify(report, null, 2)).catch((error) => {
+        progress.onProgress({ phase: 'Saving migration report', status: 'failed', error: error.message, stack: error.stack });
+        throw error;
+      });
+      if (report.imageErrors?.length) progress.log(`Image errors: ${report.imageErrors.length}; see report for retained or rewritten source URLs`);
       progress.log(`Report: ${out}`);
-      progress.close();
+      progress.log(formatMigrationSummary(report));
+      activityLog.write({ type: 'run', status: report.blockers.length ? 'blocked' : 'completed', report: path.resolve(out) });
+    } finally {
+      try {
+        await reportFile.close();
+      } finally {
+        try { progress.close(); } finally { activityLog.close(); }
+      }
     }
-    progress.log(formatMigrationSummary(report));
   }
   return report;
 }

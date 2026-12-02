@@ -261,9 +261,10 @@ function makeAuditPlan(entry, scope, auditIndex, docIdByDaId, versions, missingS
  * Builds an immutable plan; performs no network or storage writes.
  * @param {object[]} entries DA dump entries from readDump().
  * @param {{org:string, daOrg?:string, daSite:string, hlx6Site:string}} scope Migration scope.
+ * @param {object} [options] Optional per-object progress observer.
  * @returns {object} Original-body plan, URL rewrites, exclusions and warnings.
  */
-export function buildMigrationPlan(entries, scope) {
+export function buildMigrationPlan(entries, scope, { onProgress = () => {} } = {}) {
   const checks = preflight(entries);
   if (!checks.ok) {
     const failed = checks.checks.filter((check) => check.severity === 'blocking' && check.count);
@@ -301,10 +302,18 @@ export function buildMigrationPlan(entries, scope) {
   const supported = objects.filter((object) => object.contentType !== undefined);
   const urlRewrites = [];
   const unsupportedUrls = [];
+  let completed = 0;
+  onProgress({ phase: 'Building migration plan', completed, total: supported.length });
   for (const object of supported) {
     const result = rewriteDaBody(object, scope);
     urlRewrites.push(...result.rewrites.map((item) => ({ key: object.sourceKey, ...item })));
     unsupportedUrls.push(...result.unsupported.map((item) => ({ key: object.sourceKey, ...item })));
+    completed += 1;
+    onProgress({
+      phase: 'Building migration plan', completed, total: supported.length,
+      key: object.key, sourceKey: object.sourceKey, kind: object.kind, status: 'planned',
+      rewrites: result.rewrites.length,
+    });
   }
   return {
     scope: { org: scope.org, daSite: scope.daSite, hlx6Site: scope.hlx6Site },

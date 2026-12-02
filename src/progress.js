@@ -11,6 +11,11 @@ export function formatMigrationSummary(report, cwd = process.cwd()) {
   const elapsed = Math.max(0, Math.round((Date.parse(report.finishedAt) - Date.parse(report.startedAt)) / 1000) || 0);
   const blockers = report.blockers || [];
   const warnings = (report.warnings || []).filter(({ count }) => count > 0);
+  const location = (directory) => {
+    const relative = path.relative(cwd, directory);
+    return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+      ? `./${relative.split(path.sep).join('/')}` : directory;
+  };
   const label = report.dryRun ? 'Dry-run' : 'Migration';
   const outcome = blockers.length ? 'blocked after' : report.dryRun ? 'completed in' : 'succeeded in';
   const lines = [`${label} ${outcome} **${plural(elapsed, 'second')}**.`, ''];
@@ -49,14 +54,12 @@ export function formatMigrationSummary(report, cwd = process.cwd()) {
     ? `${warnings.length ? `**${plural(warnings.length, 'warning category', 'warning categories')}**` : 'no warnings'}; ${blockers.length ? `**${plural(blockers.length, 'blocker')}**` : 'no blockers'}`
     : 'no warnings or blockers';
   lines.push(`- ${config}; ${issues}.`);
+  if (report.activityLog) lines.push(`- Activity logs (JSONL): \`${location(report.activityLog.directory)}\`.`);
   if (report.sourceDump) {
-    const relative = path.relative(cwd, report.sourceDump);
-    const location = relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-      ? `./${relative.split(path.sep).join('/')}` : report.sourceDump;
     const snapshot = report.sourceSnapshotComplete === false ? 'Partial source snapshot retained locally'
       : report.sourceSnapshotComplete && report.sourceObjects !== undefined
         ? `All **${plural(report.sourceObjects, 'source object')}** retained locally` : 'Source snapshot available locally';
-    lines.push(`- ${snapshot}: \`${location}\`.`);
+    lines.push(`- ${snapshot}: \`${location(report.sourceDump)}\`.`);
   }
   blockers.forEach((error) => lines.push(`- Blocker: ${error}`));
   return lines.join('\n');
@@ -66,6 +69,8 @@ export function createProgress({
   output = console.log,
   now = Date.now,
   intervalMs = 15000,
+  onEvent = () => {},
+  delegate,
 } = {}) {
   const started = now();
   let lastOutput = started;
@@ -74,17 +79,25 @@ export function createProgress({
   const log = (message) => {
     current = message;
     lastOutput = now();
-    output(`[${new Date(now()).toISOString()} +${((now() - started) / 1000).toFixed(1)}s] ${message}`);
+    onEvent({ type: 'message', message });
+    if (delegate) delegate.log(message);
+    else output(`[${new Date(now()).toISOString()} +${((now() - started) / 1000).toFixed(1)}s] ${message}`);
   };
   const timer = setInterval(() => {
     if (now() - lastOutput >= Math.min(5000, intervalMs)) {
-      log(`Still working: ${current.replace(/^Still working: /, '')}`);
+      if (delegate) onEvent({ type: 'heartbeat', message: current });
+      else log(`Still working: ${current.replace(/^Still working: /, '')}`);
     }
   }, intervalMs);
   timer.unref();
   return {
     log,
     summary(mode, source, target) {
+      onEvent({ type: 'scope', mode, source, target });
+      if (delegate) {
+        delegate.summary(mode, source, target);
+        return;
+      }
       log(mode);
       for (const [label, value] of [['Source', source], ['Target', target]]) {
         if (!value) continue;
@@ -97,6 +110,13 @@ export function createProgress({
       }
     },
     onProgress(event) {
+      const fields = [
+        'phase', 'completed', 'total', 'key', 'sourceKey', 'kind', 'bytes', 'size',
+        'status', 'error', 'stack', 'metadataStatus', 'reused', 'uploaded', 'failed',
+        'shardsCompleted', 'shardsTotal', 'pages', 'imageUrls', 'rewrites',
+      ];
+      onEvent({ type: 'progress', ...Object.fromEntries(fields
+        .filter((key) => event[key] !== undefined).map((key) => [key, event[key]])) });
       const { phase = event.status || 'Progress', completed, total, key, bytes } = event;
       current = `${phase}${completed === undefined ? '' : `: ${completed}${total === undefined ? '' : `/${total}`}`}`
         + `${bytes === undefined ? '' : `; ${bytes} bytes`}${key ? `; ${key}` : ''}`
@@ -104,23 +124,35 @@ export function createProgress({
         + `${event.error ? `; error=${event.error}` : ''}`
         + `${event.reused === undefined ? '' : `; reused=${event.reused}; uploaded=${event.uploaded}; failed=${event.failed}`}`
         + `${event.shardsTotal === undefined ? '' : `; shards=${event.shardsCompleted}/${event.shardsTotal}; pages=${event.pages}`}`;
+      if (delegate) {
+        lastOutput = now();
+        delegate.onProgress(event);
+        return;
+      }
       if (event.error || !phases.has(phase) || completed === 0 || (total !== undefined && completed === total)
         || now() - lastOutput >= 5000) log(current);
       phases.add(phase);
     },
     async run(label, operation) {
-      log(`${label}: starting`);
+      const stageStarted = now();
+      current = `${label}: starting`;
+      lastOutput = stageStarted;
+      onEvent({ type: 'stage', phase: label, status: 'started' });
+      if (!delegate) log(`${label}: starting`);
       try {
-        const result = await operation();
-        log(`${label}: done`);
+        const result = await (delegate ? delegate.run(label, operation) : operation());
+        onEvent({ type: 'stage', phase: label, status: 'completed', durationMs: now() - stageStarted });
+        if (!delegate) log(`${label}: done`);
         return result;
       } catch (error) {
-        log(`${label}: FAILED (${error.message})`);
+        onEvent({ type: 'stage', phase: label, status: 'failed', error: error.message, stack: error.stack, durationMs: now() - stageStarted });
+        if (!delegate) log(`${label}: FAILED (${error.message})`);
         throw error;
       }
     },
     close() {
       clearInterval(timer);
+      delegate?.close();
     },
   };
 }

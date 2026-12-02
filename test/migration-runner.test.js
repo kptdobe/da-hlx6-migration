@@ -127,6 +127,11 @@ describe('runMigration', () => {
     assert.deepEqual(result.imageErrors, []);
     const progress = events.findLast(({ phase }) => phase === 'Uploading images');
     assert.deepEqual([progress.completed, progress.total, progress.reused, progress.uploaded, progress.failed], [2, 2, 2, 0, 0]);
+    assert.deepEqual(events.filter(({ phase, status }) => phase === 'Uploading images' && status === 'reused')
+      .map(({ key }) => key).sort(), [url, alias].sort());
+    const references = events.filter(({ phase, status }) => phase === 'Collecting image references' && status === 'scanned');
+    assert.deepEqual(references.map(({ imageUrls }) => imageUrls), [[url], [alias]]);
+    assert.equal(events.filter(({ phase, status }) => phase === 'Preparing target objects' && status === 'prepared').length, 3);
     for (const written of client.writes.filter(({ ContentType }) => ContentType === 'text/html')) {
       assert.ok(gunzipSync(written.Body).toString().includes(`./media_${mediaHash(body)}.jpg`));
     }

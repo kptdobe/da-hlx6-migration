@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readOnlyClient, readOnlyFetch } from '../src/production-dry-run.js';
@@ -77,6 +78,54 @@ it('logs skipped audit records and persists their original lines in the private 
     const saved = JSON.parse(await fs.readFile(out, 'utf8'));
     assert.deepEqual(saved.warnings, report.warnings);
     assert.equal((await fs.stat(out)).mode & 0o777, 0o600);
+    const activity = await fs.readFile(path.join(saved.activityLog.directory, 'current.jsonl'), 'utf8');
+    const events = activity.trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(events[0].status, 'started');
+    assert.equal(events.at(-1).status, 'completed');
+    assert.ok(events.some(({ phase, status }) => phase === 'Building migration plan' && status === 'planned'));
+    assert.ok(events.some(({ message }) => message?.includes('SKIPPED malformed-audit-record')));
+    assert.doesNotMatch(activity, /author@example\.com|test-token|not-a-timestamp/);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('fails before remote access when activity logging fails and still saves the blocker report', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'migration-log-failure-'));
+  const out = path.join(directory, 'report.json');
+  const failure = new Error('ENOSPC: no space left on device');
+  context.mock.method(fsSync, 'writeFileSync', () => { throw failure; });
+  try {
+    await assert.rejects(migrateCli(['org/source', 'org/target', '-o', out], {
+      createReadClient: () => { assert.fail('Logging must work before accessing remote storage'); },
+      progress: { summary() {}, log() {}, onProgress() {}, close() {}, async run(label, operation) { return operation(); } },
+    }), /Cannot write migration log.*ENOSPC/);
+    const saved = JSON.parse(await fs.readFile(out, 'utf8'));
+    assert.match(saved.blockers[0], /Cannot write migration log.*ENOSPC/);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('preserves report-save failures in the activity log when the JSON report cannot be written', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'migration-report-log-'));
+  const out = path.join(directory, 'report.json');
+  const open = fs.open;
+  const failure = new Error('Report storage unavailable');
+  context.mock.method(fs, 'open', async (...args) => {
+    const file = await open(...args);
+    context.mock.method(file, 'writeFile', async () => { throw failure; });
+    return file;
+  });
+  try {
+    await assert.rejects(migrateCli(['org/source', 'org/target', '-o', out, '-e', path.join(directory, 'missing-env')], {
+      progress: { summary() {}, log() {}, onProgress() {}, close() {}, async run(label, operation) { return operation(); } },
+    }), (error) => error === failure);
+    const activity = await fs.readFile(`${out}.logs/current.jsonl`, 'utf8');
+    const events = activity.trim().split('\n').map((line) => JSON.parse(line));
+    assert.ok(events.some(({ phase, status, error }) => phase === 'Saving migration report'
+      && status === 'failed' && error === failure.message));
+    assert.ok(!events.some(({ type, status }) => type === 'run' && status === 'completed'));
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
@@ -95,6 +144,7 @@ it('resumes complete snapshots only when live source inventory still matches, wi
     client: fakeClient(sourceObjects), backend: 'da', bucket: 'aem-content',
     org: 'source-org', site: 'source-site', outDir: dump,
   });
+
   const progress = { summary() {}, log() {}, onProgress() {}, close() {}, async run(label, operation) { return operation(); } };
   try {
     for (const scenario of ['match', 'precision', 'etag', 'size', 'modified', 'modified-second', 'added', 'missing', 'duplicate', 'wrong-source', 'authentication', 'nonempty-target']) {
@@ -598,6 +648,15 @@ it('retains completed write and image counts in the report and final summary aft
     assert.match(messages.at(-1), /1 image uploaded/);
     assert.match(messages.at(-1), /1 image reused/);
     assert.doesNotMatch(messages.at(-1), /Migration succeeded/);
+    const activity = await fs.readFile(path.join(report.activityLog.directory, 'current.jsonl'), 'utf8');
+    const events = activity.trim().split('\n').map((line) => JSON.parse(line));
+    assert.ok(events.some(({ status, key }) => status === 'listed' && key === 'source-org/source-site/a.html'));
+    assert.ok(events.some(({ status, key }) => status === 'uploaded' && key === imageUrl));
+    assert.ok(events.some(({ status, key }) => status === 'reused' && key === reusedUrl));
+    assert.ok(events.some(({ status, key }) => status === 'written' && key === 'target-org/target-site/a.html'));
+    assert.ok(events.some(({ type, status, error }) => type === 'stage' && status === 'failed' && error.includes('Storage unavailable')));
+    assert.equal(events.at(-1).status, 'blocked');
+    assert.doesNotMatch(activity, /test-token/);
   } finally {
     if (downloadedSource) await fs.rm(downloadedSource, { recursive: true, force: true });
     for (const key of envKeys) {

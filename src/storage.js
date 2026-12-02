@@ -191,12 +191,15 @@ export async function listAll(client, bucket, prefix, { onProgress = () => {} } 
     const resp = await storageRequest(client, new ListObjectsV2Command({
       Bucket: bucket, Prefix: prefix, ContinuationToken,
     }));
-    (resp.Contents || []).forEach((o) => objects.push({
-      key: o.Key,
-      size: o.Size,
-      etag: o.ETag,
-      lastModified: new Date(o.LastModified).toISOString(),
-    }));
+    (resp.Contents || []).forEach((o) => {
+      objects.push({
+        key: o.Key,
+        size: o.Size,
+        etag: o.ETag,
+        lastModified: new Date(o.LastModified).toISOString(),
+      });
+      onProgress({ phase: `Listing s3://${bucket}/${prefix}`, completed: objects.length, key: o.Key, size: o.Size, status: 'listed' });
+    });
     ContinuationToken = resp.IsTruncated ? resp.NextContinuationToken : undefined;
     pages += 1;
     onProgress({
@@ -225,9 +228,10 @@ export async function listSharded(client, bucket, prefix, {
   let shardsCompleted = 0;
   let pages = 0;
   const phase = `Listing shards s3://${bucket}/${prefix} (${concurrency} workers)`;
-  const progress = (finished = false) => onProgress({
+  const progress = (finished = false, details = {}) => onProgress({
     phase, completed, shardsCompleted, shardsTotal, pages,
     ...(finished && { total: completed }),
+    ...details,
   });
   progress();
   const results = await processQueue(ranges, async ({ lower, upper }) => {
@@ -248,6 +252,7 @@ export async function listSharded(client, bucket, prefix, {
           lastModified: new Date(object.LastModified).toISOString(),
         });
         completed += 1;
+        progress(false, { key: object.Key, size: object.Size, status: 'listed' });
       }
       pages += 1;
       finished = !response.IsTruncated

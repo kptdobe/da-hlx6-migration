@@ -45,7 +45,7 @@ export async function inspectDestination(client, scope, objects, {
   const statuses = new Map();
   const progress = (object) => onProgress({
     phase: 'Checking destination conflicts', completed: statuses.size, total: objects.length,
-    key: object.key, status: statuses.get(object.key),
+    key: object.key, sourceKey: object.sourceKey, kind: object.kind, status: statuses.get(object.key),
   });
   onProgress({ phase: 'Checking destination conflicts', completed: 0, total: objects.length });
   for (const object of objects) {
@@ -69,14 +69,26 @@ export async function inspectDestination(client, scope, objects, {
   return statuses;
 }
 
-async function prepareImages(objects, { client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused }) {
+function collectImageReferences(objects, scope, onProgress) {
   const references = new Map();
-  objects.filter((object) => object.contentType === 'text/html').forEach((object) => {
-    collectExternalImageUrls(object.body.toString('utf8'), scope.org, scope.hlx6Site).forEach((url) => {
+  const htmlObjects = objects.filter((object) => object.contentType === 'text/html');
+  onProgress({ phase: 'Collecting image references', completed: 0, total: htmlObjects.length });
+  htmlObjects.forEach((object, index) => {
+    const imageUrls = collectExternalImageUrls(object.body.toString('utf8'), scope.org, scope.hlx6Site);
+    imageUrls.forEach((url) => {
       if (!references.has(url)) references.set(url, new Set());
       references.get(url).add(object.sourceKey || object.key);
     });
+    onProgress({
+      phase: 'Collecting image references', completed: index + 1, total: htmlObjects.length,
+      key: object.key, sourceKey: object.sourceKey, kind: object.kind, status: 'scanned', imageUrls,
+    });
   });
+  return references;
+}
+
+async function prepareImages(objects, { client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused }) {
+  const references = collectImageReferences(objects, scope, onProgress);
   const urls = [...references.keys()];
   if (urls.length && !mediaToken) {
     throw new Error(`Images require an API token (${urls.length} distinct URL(s))`);
@@ -94,13 +106,16 @@ async function prepareImages(objects, { client, scope, mediaToken, daSourceToken
   const reusedImageUrls = [];
   let completed = 0;
   const total = urls.length;
-  const progress = () => onProgress({
+  const progress = (key, status) => onProgress({
     phase: 'Uploading images', completed, total,
     reused: reusedImageUrls.length, uploaded: uploadedImageUrls.length, failed: imageErrors.length,
+    ...(key && { key, status }),
   });
   progress();
   const apiUrl = `https://api.aem.live/${scope.org}/sites/${scope.hlx6Site}/media/`;
   await processQueue([...urls], async (url) => {
+    let status;
+    progress(url, 'started');
     try {
       const parsed = new URL(url);
       const sourceImage = parsed.origin === 'https://content.da.live'
@@ -110,13 +125,16 @@ async function prepareImages(objects, { client, scope, mediaToken, daSourceToken
       });
       replacements.set(url, uploaded.relativeUrl);
       if (uploaded.reused) {
+        status = 'reused';
         reusedImageUrls.push(url);
         onImageReused(url);
       } else {
+        status = 'uploaded';
         uploadedImageUrls.push(url);
         onImageUploaded(url);
       }
     } catch (error) {
+      status = 'failed';
       const { value: targetUrl } = rewriteDaUrls(url, scope);
       const action = targetUrl === url ? 'kept-original-url' : 'rewritten-to-source-api';
       const failure = {
@@ -128,7 +146,7 @@ async function prepareImages(objects, { client, scope, mediaToken, daSourceToken
       onProgress({ phase: `Image upload failed; ${action}`, key: url, status: action, error: error.message });
     }
     completed += 1;
-    progress();
+    progress(url, status);
   }, IMAGE_CONCURRENCY);
   return { replacements, imageErrors, urls, uploadedImageUrls, reusedImageUrls };
 }
@@ -179,13 +197,12 @@ export async function runMigration(plan, {
 }) {
   const statuses = await inspectDestination(client, scope, plan.objects, { overwrite, requireEmpty: execute, onProgress });
   if (!execute) {
+    const imageUrls = [...collectImageReferences(plan.objects, scope, onProgress).keys()];
     onProgress({ phase: 'Collecting image upload candidates (dry run; no uploads)' });
     return {
       dryRun: true,
       statuses,
-      imageUrls: [...new Set(plan.objects
-        .filter((object) => object.contentType === 'text/html')
-        .flatMap((object) => collectExternalImageUrls(object.body.toString('utf8'), scope.org, scope.hlx6Site)))],
+      imageUrls,
       imageErrors: [],
       uploadedImageUrls: [],
       reusedImageUrls: [],
@@ -199,15 +216,22 @@ export async function runMigration(plan, {
   const { replacements, imageErrors, urls, uploadedImageUrls, reusedImageUrls } = await prepareImages(plan.objects, {
     client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused,
   });
-  onProgress({ phase: 'Preparing target objects' });
-  const objects = plan.objects.map((object) => prepareObject(object, replacements, scope));
+  onProgress({ phase: 'Preparing target objects', completed: 0, total: plan.objects.length });
+  const objects = plan.objects.map((object, index) => {
+    const prepared = prepareObject(object, replacements, scope);
+    onProgress({
+      phase: 'Preparing target objects', completed: index + 1, total: plan.objects.length,
+      key: object.key, sourceKey: object.sourceKey, kind: object.kind, status: 'prepared', bytes: prepared.body.length,
+    });
+    return prepared;
+  });
   const ranks = [...new Set(objects.map((object) => writeRank(object.kind)))].sort((a, b) => a - b);
   const results = [];
   let completed = 0;
   const total = objects.filter((object) => statuses.get(object.key) !== 'exists').length;
   const written = (object, status) => {
     completed += 1;
-    onProgress({ phase: 'Writing target objects', completed, total, key: object.key, status, kind: object.kind });
+    onProgress({ phase: 'Writing target objects', completed, total, key: object.key, sourceKey: object.sourceKey, status, kind: object.kind });
   };
   onProgress({ phase: 'Writing target objects', completed, total });
   for (const rank of ranks) {

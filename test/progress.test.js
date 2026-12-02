@@ -11,12 +11,14 @@ it('formats the final execution summary with exact write counts and a local snap
     reusedImageUrls: ['existing-a', 'existing-b', 'alias'],
     imageErrors: [], projectConfig: { status: 'exists' }, warnings: [], blockers: [],
     sourceObjects: 39, sourceSnapshotComplete: true, sourceDump: '/repo/tmp/xwz',
+    activityLog: { directory: '/repo/analysis/run.json.logs' },
   }, '/repo');
   assert.equal(summary, [
     'Migration succeeded in **15 seconds**.', '',
     '- **29 objects written:** 27 overwritten, 2 newly created.',
     '- **3 images reused**, **11 images uploaded**, no image errors.',
     '- Project config already matched; no warnings or blockers.',
+    '- Activity logs (JSONL): `./analysis/run.json.logs`.',
     '- All **39 source objects** retained locally: `./tmp/xwz`.',
   ].join('\n'));
 });
@@ -101,6 +103,30 @@ it('prints heartbeats for pending operations and stops them on close', (context)
   assert.equal(lines.length, count);
 });
 
+it('records the active stage in idle UI heartbeats without overwriting UI progress', async (context) => {
+  context.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 0 });
+  const records = [];
+  const progress = createProgress({
+    onEvent: (event) => records.push(event),
+    delegate: {
+      log() { assert.fail('Heartbeat must not replace the UI operation counters'); },
+      async run(label, operation) { return operation(); },
+      close() {},
+    },
+  });
+  let finish;
+  const pending = progress.run('Reading configuration', () => new Promise((resolve) => { finish = resolve; }));
+  try {
+    context.mock.timers.tick(15000);
+    assert.deepEqual(records.find(({ type }) => type === 'heartbeat'),
+      { type: 'heartbeat', message: 'Reading configuration: starting' });
+  } finally {
+    finish();
+    await pending;
+    progress.close();
+  }
+});
+
 it('logs every image failure with its reason even inside the progress throttle interval', () => {
   const lines = [];
   const progress = createProgress({ output: (line) => lines.push(line), now: () => 0 });
@@ -144,4 +170,54 @@ it('reports stage success and failures without swallowing errors', async () => {
   } finally {
     progress.close();
   }
+});
+
+it('records all entries before console throttling without dumping unknown event fields', () => {
+  const lines = [];
+  const records = [];
+  const progress = createProgress({
+    output: (line) => lines.push(line), now: () => 0, onEvent: (event) => records.push(event),
+  });
+  try {
+    for (let completed = 0; completed <= 10; completed += 1) {
+      progress.onProgress({
+        phase: 'Downloading', completed, total: 10, key: `file-${completed}`,
+        headers: { authorization: 'private-token' }, body: 'private-body',
+      });
+    }
+    assert.equal(lines.length, 2);
+    assert.deepEqual(records.filter(({ type }) => type === 'progress').map(({ key }) => key),
+      Array.from({ length: 11 }, (_, index) => `file-${index}`));
+    assert.doesNotMatch(JSON.stringify(records), /private-token|private-body|authorization/);
+  } finally { progress.close(); }
+});
+
+it('records stage failures and progress while preserving an injected UI progress delegate', async () => {
+  const records = [];
+  const calls = [];
+  const delegate = {
+    summary: (...args) => calls.push(['summary', ...args]),
+    log: (...args) => calls.push(['log', ...args]),
+    onProgress: (...args) => calls.push(['progress', ...args]),
+    async run(label, operation) { calls.push(['run', label]); return operation(); },
+    close: () => calls.push(['close']),
+  };
+  const progress = createProgress({ delegate, onEvent: (event) => records.push(event) });
+  const event = { phase: 'Downloading', completed: 1, total: 2, key: 'source/page.html' };
+  const failure = new Error('Storage unavailable');
+  try {
+    progress.summary('DRY RUN', { org: 'source' }, { org: 'target' });
+    progress.log('Entry');
+    progress.onProgress(event);
+    await assert.rejects(progress.run('Download', () => { throw failure; }), (error) => error === failure);
+    assert.deepEqual(calls, [
+      ['summary', 'DRY RUN', { org: 'source' }, { org: 'target' }],
+      ['log', 'Entry'], ['progress', event], ['run', 'Download'],
+    ]);
+    assert.deepEqual(records.filter(({ type }) => type === 'stage').map(({ status }) => status), ['started', 'failed']);
+    const error = records.find(({ status }) => status === 'failed');
+    assert.equal(error.error, failure.message);
+    assert.equal(error.stack, failure.stack);
+  } finally { progress.close(); }
+  assert.deepEqual(calls.at(-1), ['close']);
 });

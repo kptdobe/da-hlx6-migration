@@ -78,6 +78,36 @@ planning, destination ownership and project-config comparison require full valid
 Reports include source/target stored object counts, byte totals, inventory
 categories, warnings, blockers, skipped checks and resolved bus IDs.
 Reports are owner-only JSON files under `analysis/`; `-o` selects a new path.
+
+### Persistent activity logs
+
+Every CLI migration, inventory and full-validation run also writes a private
+`<report-path>.logs/` directory, including runs launched from the browser UI.
+Its location is printed before credentials are loaded, included in the final
+summary, and saved as `activityLog.directory` in the JSON report.
+
+```bash
+tail -n 50 -F analysis/<report-name>.json.logs/current.jsonl
+```
+
+Logs are written immediately as JSON Lines, independently of console/UI
+throttling. Each record has a UTC `timestamp`, increasing `sequence` and `type`.
+They include stage starts/completions/failures, listing and source-entry progress,
+excluded entries, each planned/prepared/written object, document-to-image
+references, per-image reused/uploaded/failed outcomes, errors and the final result.
+Entry records retain source/target keys, counters and statuses where applicable.
+Credentials, request headers and raw source documents are not dumped.
+
+`current.jsonl` rotates at **10 MiB** into numbered files such as `000001.jsonl`.
+`tail -F` follows the replacement automatically. All parts are retained; a single
+oversized record stays intact rather than being truncated. For offline or LLM
+analysis, read numbered parts in order, then `current.jsonl`. Logging failures
+are surfaced as errors, not silently ignored. Directories are owner-only (0700)
+and files are owner-only (0600); logs can contain confidential paths, URLs and
+error details. Protect them like snapshots/reports and remove them manually.
+
+### Storage diagnostics and snapshots
+
 Storage failures identify the operation and exact bucket/key (or listing prefix),
 HTTP status, service error code, and available retry/request IDs. The JSON report
 also records these fields under `storageError`. An SDK `UnknownError` is not a
