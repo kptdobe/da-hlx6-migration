@@ -62,7 +62,27 @@ export function formatMigrationSummary(report, cwd = process.cwd()) {
     lines.push(`- ${snapshot}: \`${location(report.sourceDump)}\`.`);
   }
   blockers.forEach((error) => lines.push(`- Blocker: ${error}`));
+  if (!report.dryRun && !blockers.length && report.target) lines.push('', formatPostMigrationSteps(report.target));
   return lines.join('\n');
+}
+
+/**
+ * Lists the manual cutover steps required after a successful real migration.
+ * @param {string} target Target site as org/site.
+ * @returns {string} User-facing Markdown instructions.
+ */
+export function formatPostMigrationSteps(target) {
+  const [org, site] = target.split('/');
+  return [
+    '**Post-migration steps:**',
+    `1. Get the site config: https://api.aem.live/${org}/sites/${site}/config.json`,
+    '2. Update the site config `content`:',
+    '   - `fixedContentBusId: true` (crucial to not lose existing preview / publish).',
+    '   - `source` must only contain one entry: `"type": "sourceBus"`.',
+    '3. Go to Cloudflare KV `DA_SITE_BACKENDS`: https://dash.cloudflare.com/852dfa4ae1b0d579df29be65b986c101/workers/kv/namespaces/90c6a793da054676b11134d647f0aeaf/metrics',
+    `   - Search for key: \`${org}/${site}\`.`,
+    '   - Change value from `"da"` to `"hlx6"`.',
+  ].join('\n');
 }
 
 export function createProgress({

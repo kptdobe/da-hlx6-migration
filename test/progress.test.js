@@ -1,6 +1,6 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createProgress, formatMigrationSummary } from '../src/progress.js';
+import { createProgress, formatMigrationSummary, formatPostMigrationSteps } from '../src/progress.js';
 
 it('formats the final execution summary with exact write counts and a local snapshot path', () => {
   const statuses = Array.from({ length: 29 }, (_, index) => ({ key: `file-${index}`, status: index < 27 ? 'overwrite' : 'planned' }));
@@ -11,7 +11,7 @@ it('formats the final execution summary with exact write counts and a local snap
     reusedImageUrls: ['existing-a', 'existing-b', 'alias'],
     imageErrors: [], projectConfig: { status: 'exists' }, warnings: [], blockers: [],
     sourceObjects: 39, sourceSnapshotComplete: true, sourceDump: '/repo/tmp/xwz',
-    activityLog: { directory: '/repo/analysis/run.json.logs' },
+    activityLog: { directory: '/repo/analysis/run.json.logs' }, target: 'acme/web',
   }, '/repo');
   assert.equal(summary, [
     'Migration succeeded in **15 seconds**.', '',
@@ -20,7 +20,10 @@ it('formats the final execution summary with exact write counts and a local snap
     '- Project config already matched; no warnings or blockers.',
     '- Activity logs (JSONL): `./analysis/run.json.logs`.',
     '- All **39 source objects** retained locally: `./tmp/xwz`.',
+    '', formatPostMigrationSteps('acme/web'),
   ].join('\n'));
+  assert.match(summary, /https:\/\/api\.aem\.live\/acme\/sites\/web\/config\.json/);
+  assert.match(summary, /key: `acme\/web`/);
 });
 
 it('formats blocked and partial execution without claiming success', () => {
@@ -29,7 +32,7 @@ it('formats blocked and partial execution without claiming success', () => {
     statuses: [{ key: 'existing', status: 'overwrite' }], results: [{ key: 'existing', status: 'written' }],
     uploadedImageUrls: ['image'], imageErrors: [{ url: 'failed' }],
     projectConfig: { status: 'planned' }, warnings: [{ count: 1 }], blockers: ['Storage unavailable'],
-    sourceSnapshotComplete: false, sourceDump: '/repo/tmp/partial',
+    sourceSnapshotComplete: false, sourceDump: '/repo/tmp/partial', target: 'acme/web',
   }, '/repo');
   assert.match(summary, /Migration blocked after \*\*3 seconds\*\*/);
   assert.match(summary, /1 object written/);
@@ -38,6 +41,7 @@ it('formats blocked and partial execution without claiming success', () => {
   assert.match(summary, /Storage unavailable/);
   assert.match(summary, /Partial source snapshot.*\.\/tmp\/partial/);
   assert.doesNotMatch(summary, /Migration succeeded/);
+  assert.doesNotMatch(summary, /Post-migration steps/);
 });
 
 it('distinguishes image URL fallbacks and planned versus applied content/config rewrites', () => {

@@ -45,7 +45,25 @@ to the **hlx6** backend (helix-api-service, AWS S3 "source bus").
 	node bin/compare.js analysis/da/<org>/<da-site> analysis/hlx6/<org>/<hlx6-site>
 	```
 
-6. Change `content.source.url` to the HLX6 source and leave `content.fixedContentBusId` set to `true`. Verify preview/live content and media, then resume authoring on HLX6. For rollback, restore the DA source URL without removing the flag.
+6. Complete the [post-migration steps](#post-migration-steps), verify preview/live content and media, then resume authoring on HLX6.
+
+### Post-migration steps
+
+A successful real execution (`-x`) prints these steps for its target site at the end of the run.
+
+1. Get the target site config: `https://api.aem.live/<org>/sites/<site>/config.json`.
+2. Update the site config `content`:
+	- Set `fixedContentBusId` to `true`. This is crucial: without it, existing preview and publish content is lost.
+	- Replace `source` so it contains only one entry: `"type": "sourceBus"`.
+
+	```json
+	"content": {
+	  "fixedContentBusId": true,
+	  "source": { "type": "sourceBus" }
+	}
+	```
+
+3. Open the Cloudflare KV namespace [`DA_SITE_BACKENDS`](https://dash.cloudflare.com/852dfa4ae1b0d579df29be65b986c101/workers/kv/namespaces/90c6a793da054676b11134d647f0aeaf/metrics), search for the key `<org>/<site>`, and change its value from `da` to `hlx6`.
 
 `bin/migrate.js` supports arbitrary source and target organizations/sites. Execution resolves and validates both content bus IDs from live site configs and assumes a migration role scoped to the target. Legacy string-valued `fixedContentBusId` settings remain supported. The runner copies a fresh snapshot; it does not provide live delta synchronization or delete source objects.
 
