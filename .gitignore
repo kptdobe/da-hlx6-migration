@@ -5,3 +5,4 @@ tmp/
 .env
 *.log
 .dev.vars
+.DS_Store
