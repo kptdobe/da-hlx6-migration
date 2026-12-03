@@ -32,10 +32,10 @@ The migration writes these metadata keys **now**, so no second pass is needed on
 |---|---|---|---|---|---|
 | R1 | `{o}/{s}{p}.html` | `{o}/{s}{toHlx6Path(p)}.html` | rewrite images (R9), then same-site DA URLs (R13), gzip | common (§3) | |
 | R2 | `{o}/{s}{p}.json` | idem `.json` | rewrite same-site DA URLs in string tokens (R13), gzip | common | other bytes, including numeric precision and formatting, preserved |
-| R3 | `{o}/{s}{p}.{avif,gif,ico,jpeg,jpg,mp4,pdf,png,svg}` | idem | raw bytes except SVG URL rewrites (R13), uncompressed; do not set `Content-Encoding: gzip` | common | AVIF uses `image/avif`; even if the source sample object is gzip-encoded, decode before migration |
+| R3 | `{o}/{s}{p}.{avif,csv,gif,ico,jpeg,jpg,md,mp4,pdf,png,svg}` | idem | raw bytes except SVG URL rewrites (R13), uncompressed; do not set `Content-Encoding: gzip` | common | Markdown uses `text/markdown`, CSV uses `text/csv`, AVIF uses `image/avif`; even if the source sample object is gzip-encoded, decode before migration |
 | R4 | `{o}/{s}{f}.props` | `{o}/{s}{toHlx6Path(f)}/.props` | `{}`, gzip, `application/json` | common | only where da has a marker; implicit folders stay implicit |
 | R5 | `{o}/{s}/.trash/{name}` | `{o}/{s}/.trash/{name}` (keep the dated name) | per R1-R4 | common + `doc-path` = `/` + `sitePath(path)` | `doc-id` kept from the same da `id`, so its versions stay attached |
-| R6 | `.da-versions/{id}/{vid}.{ext}` | `{o}/{s}/.versions/{docId(id)}/{versionUlid}` (no extension) | text follows URL/image rewrites; binary media remains unchanged and uncompressed | §4 | |
+| R6 | `.da-versions/{id}/{vid}.{ext}` | `{o}/{s}/.versions/{docId(id)}/{versionUlid}` (no extension) | per R1-R3 | §4 | |
 | R7 | `.da-versions/{id}/` with no live or trash doc | same as R6 (orphan versions) | | §4 | hlx6 behaves the same after the trash is emptied |
 | R8 | `.da-versions/{id}/audit*.txt` | `{o}/{s}/.versions/{docId(id)}/audit/{segment}.jsonl` | TSV to JSONL v1, gzip, `application/x-ndjson` | `doc-id`, `da-id`, `uncompressed-length` | active + archives, including orphan histories; see §4.1 |
 | R9 | `<img src>`, `<source srcset>` in html | - | use API target keep rules; upload other image URLs including DA content URLs; rewrite successes to `./media_{hash}.{ext}`; failures follow R13 | - | errors and source-page references logged; migration continues (§8) |
@@ -138,6 +138,7 @@ Implemented in `bin/preflight.js`.
 - Dry-run by default; `-x` writes.
 - Write order: versions first, then audit segments, then current objects.
 - Conditional writes (`IfNoneMatch: *`). Existing identical objects (same `da-id` / `da-version-id`) count as done, so runs are resumable and idempotent.
+- With `--keep-existing`, target objects without migration provenance are preserved (`kept`), the matching DA document's versions and audit segments are skipped (`kept-history`), and unplanned target objects are tolerated.
 - The source snapshot retains raw audit files; the migration report maps source keys to planned target keys and records write statuses and skipped audit records.
 
 ## 7. Verification

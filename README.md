@@ -34,7 +34,7 @@ to the **hlx6** backend (helix-api-service, AWS S3 "source bus").
 	node bin/dump.js -b hlx6 <org>/<hlx6-site>
 	```
 
-3. Run `node bin/migrate.js <source-org/source-site> <target-org/target-site>` and review its dry-run report. Source and target may belong to different organizations. Resolve blockers and target conflicts before execution.
+3. Run `node bin/migrate.js <source-org/source-site> <target-org/target-site>` and review its dry-run report. Source and target may belong to different organizations. Resolve blockers and target conflicts before execution. If the target already holds content authored on HLX6 that must be preserved, add `--keep-existing` (see [Keeping existing target content](#keeping-existing-target-content)).
 
 4. Freeze DA edits, then execute with a fresh source snapshot using `--refresh-source -x`. Keep the freeze in place through verification and cutover.
 
@@ -237,6 +237,30 @@ for execution, including objects from a prior identical migration. This is
 checked before source downloads and again before uploads/writes. `--overwrite`
 permits only planned overwrites; unplanned target objects and config conflicts
 still block migration. Without `-x`, it makes no remote changes.
+
+### Keeping existing target content
+
+When the HLX6 target already holds content authored there that must stay as-is,
+use `--keep-existing` (UI: **Scope options → Keep existing destination objects**)
+instead of `--overwrite`; the two cannot be combined.
+
+```bash
+node bin/migrate.js --full-validation --keep-existing <source-org/source-site> <target-org/target-site>
+node bin/migrate.js --keep-existing --refresh-source -x <source-org/source-site> <target-org/target-site>
+```
+
+- Target objects without migration provenance (`da-source-sha256` metadata) are
+  never written: planned objects at those keys get status `kept`.
+- The DA versions and audit segments of a kept path's document are skipped
+  (status `kept-history`), so no unattached history is created.
+- Unplanned target objects, such as the native history of kept pages, are allowed
+  and left untouched.
+- Objects from a previous run of this migration keep normal resume rules:
+  identical objects are `exists`; changed ones still block.
+- Other writes remain conditional (`IfNoneMatch: *`); a target object appearing
+  after inspection still fails the write rather than being replaced.
+
+Reports include `keepExisting`, `keptObjects` and per-key statuses.
 
 ### Ignoring folders
 

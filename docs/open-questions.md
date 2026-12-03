@@ -170,7 +170,7 @@ are deployed before cutover. See [migration rules §4.1](04-migration-rules.md#4
 
 ## 6. File types hlx6 does not accept
 
-**Problem.** The migration supports `.avif .html .json .gif .ico .jpeg .jpg .mp4 .pdf .png .svg`. da stores any file type (e.g. `.txt`, `.xml`, `.docx`, `.webp`). Target API support must also be available for migrated types.
+**Problem.** The migration supports `.avif .csv .gif .html .ico .jpeg .jpg .json .md .mp4 .pdf .png .svg`. da stores any file type (e.g. `.txt`, `.xml`, `.docx`, `.webp`). Target API support must also be available for migrated types.
 
 **Options**
 

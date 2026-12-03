@@ -31,15 +31,16 @@ async function readInput(request) {
   }
   const input = JSON.parse(body);
   if (!input || typeof input !== 'object' || Array.isArray(input)
-    || Object.keys(input).some((key) => !['source', 'target', 'fullValidation', 'ignoredFolders'].includes(key))
+    || Object.keys(input).some((key) => !['source', 'target', 'fullValidation', 'ignoredFolders', 'keepExisting'].includes(key))
     || typeof input.source !== 'string' || !SITE.test(input.source)
     || (input.target !== undefined && (typeof input.target !== 'string' || !SITE.test(input.target)))
-    || (input.fullValidation !== undefined && typeof input.fullValidation !== 'boolean')) {
-    throw new Error('Expected source and optional target as org/site, and optional fullValidation boolean');
+    || (input.fullValidation !== undefined && typeof input.fullValidation !== 'boolean')
+    || (input.keepExisting !== undefined && typeof input.keepExisting !== 'boolean')) {
+    throw new Error('Expected source and optional target as org/site, and optional fullValidation/keepExisting booleans');
   }
   return {
     source: input.source, target: input.target ?? input.source, fullValidation: input.fullValidation === true,
-    ignoredFolders: normalizeIgnoredFolders(input.ignoredFolders),
+    ignoredFolders: normalizeIgnoredFolders(input.ignoredFolders), keepExisting: input.keepExisting === true,
   };
 }
 
@@ -49,7 +50,7 @@ function summarizeAnalysis(report) {
     'source', 'target', 'dryRun', 'validation', 'startedAt', 'finishedAt',
     'sourceObjects', 'targetObjects', 'targetFiles', 'sourceBytes', 'targetBytes',
     'sourceSummary', 'targetSummary', 'sourceContentBusId', 'targetContentBusId',
-    'sourceConfigWarning', 'blockers', 'skippedChecks', 'ignoredFolders',
+    'sourceConfigWarning', 'blockers', 'skippedChecks', 'ignoredFolders', 'keepExisting',
   ]) {
     if (report[key] !== undefined) summary[key] = report[key];
   }
@@ -129,6 +130,7 @@ export function createExperimentalUiServer({
         '--dry-run', '--env-file', envFile,
         ...(current.fullValidation ? ['--full-validation'] : []),
         ...current.ignoredFolders.flatMap((folder) => ['--ignore-folder', folder]),
+        ...(current.keepExisting ? ['--keep-existing'] : []),
         current.source, current.target,
       ], { tokenProvider: () => token, fetchImpl, progress, awsAuth });
       if (!current.report || current.report.dryRun !== true) throw new Error('Expected a read-only dry-run report');
@@ -200,6 +202,7 @@ export function createExperimentalUiServer({
           return;
         }
         const sameSelection = job && input.source === job.source && input.target === job.target
+          && input.keepExisting === job.keepExisting
           && JSON.stringify(input.ignoredFolders.toSorted()) === JSON.stringify(job.ignoredFolders.toSorted());
         const analysisReport = input.fullValidation && sameSelection
           ? (job.fullValidation ? job.analysisReport : job.report && summarizeAnalysis(job.report)) : undefined;

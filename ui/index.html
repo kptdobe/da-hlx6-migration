@@ -96,6 +96,8 @@
               <details class="panel options"><summary>Scope options <span class="hint">Optional folder exclusions</span></summary>
                 <label>Ignore folders (one site path per line)<textarea name="ignoredFolders" rows="3" placeholder="/drafts/esp-dev&#10;/drafts/esp-stage"></textarea></label>
                 <p class="hint">Exclude these folders and their history. Live inventory may need metadata requests to resolve versions. Excluded content is never downloaded.</p>
+                <label class="option"><input name="keepExisting" type="checkbox"> Keep existing destination objects</label>
+                <p class="hint">Preserve objects already authored on the HLX6 destination. Matching DA paths, and their versions and audit history, are not migrated.</p>
               </details>
               <p id="selection-notice" class="notice" role="status" hidden></p>
               <div class="step-footer"><button type="button" class="secondary" data-go="1">Back</button><button id="prepare-button" type="submit">Analyze site <span aria-hidden="true">&rarr;</span></button></div>

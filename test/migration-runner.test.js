@@ -84,6 +84,48 @@ describe('inspectDestination', () => {
   });
 });
 
+describe('keepExisting', () => {
+  const prefix = 'kptdobe/sample-content-hlx6-migrated';
+  const doc = { ...object, docId: 'doc-ulid' };
+  const version = {
+    ...object, kind: 'version', key: `${prefix}/.versions/doc-ulid/v1`, docId: 'doc-ulid',
+    metadata: { 'doc-id': 'doc-ulid', 'da-version-id': 'v1' },
+  };
+  const audit = {
+    ...object, kind: 'audit', key: `${prefix}/.versions/doc-ulid/audit/audit.jsonl`, docId: 'doc-ulid',
+    contentType: 'application/x-ndjson', metadata: { 'doc-id': 'doc-ulid', 'da-id': 'doc-id' },
+  };
+  const other = {
+    ...object, key: `${prefix}/other.html`, docId: 'other-ulid', metadata: { 'da-id': 'other', 'doc-id': 'other-ulid' },
+  };
+  const nativeAudit = `${prefix}/.versions/NATIVE/audit/audit.jsonl`;
+  const writeScope = { ...scope, write: [{ bucket: 'helix-source-bus', prefix: `${prefix}/` }] };
+
+  it('keeps target-authored objects, skips their DA history and writes only the rest', async () => {
+    const client = fakeClient([doc.key, nativeAudit], { [doc.key]: { 'doc-id': 'NATIVE' } });
+    const result = await runMigration({ objects: [version, audit, doc, other] }, {
+      client, scope: writeScope, execute: true, keepExisting: true,
+    });
+    assert.equal(result.statuses.get(doc.key), 'kept');
+    assert.equal(result.statuses.get(version.key), 'kept-history');
+    assert.equal(result.statuses.get(audit.key), 'kept-history');
+    assert.equal(result.keptObjects, 3);
+    assert.deepEqual(client.writes.map(({ Key }) => Key), [other.key]);
+    assert.equal(client.writes[0].IfNoneMatch, '*');
+  });
+
+  it('still refuses changed objects written by a previous migration', async () => {
+    const client = fakeClient([doc.key], { [doc.key]: { 'da-id': 'doc-id', 'da-source-sha256': 'stale' } });
+    await assert.rejects(inspectDestination(client, scope, [doc], { keepExisting: true }),
+      /not an identical migration object/);
+  });
+
+  it('cannot be combined with overwrite', async () => {
+    await assert.rejects(inspectDestination(fakeClient(), scope, [doc], { keepExisting: true, overwrite: true }),
+      /cannot be combined/);
+  });
+});
+
 describe('runMigration', () => {
   it('reuses encoded same-source snapshot images across document/version URLs and reports counts', async () => {
     const body = Buffer.from('snapshot image');

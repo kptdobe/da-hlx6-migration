@@ -12,6 +12,15 @@ describe('preflight', () => {
     assert.equal(result.ok, true);
     assert.equal(check(result, 'unsupported-extensions').count, 0);
   });
+  it('blocks duplicate Markdown and CSV paths, including uppercase extensions', () => {
+    for (const extension of ['md', 'MD', 'csv', 'CSV']) {
+      const path = `/files/duplicate.${extension}`;
+      const result = preflight([da(path, { id: 'U1' }), da(path, { id: 'U2' })]);
+      assert.equal(result.ok, false);
+      assert.equal(check(result, 'unsupported-extensions').count, 0);
+      assert.deepEqual(check(result, 'path-collisions').items, [{ hlx6Path: path, paths: [path, path] }]);
+    }
+  });
   it('keeps hidden and visible names distinct without rename warnings', () => {
     const entries = [
       da('/.drafts.props'), da('/drafts.props'),

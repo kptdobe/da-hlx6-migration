@@ -27,17 +27,25 @@ function belongsToMigration(head, object) {
     && head.metadata?.['da-source-sha256'] === sha256(object.body);
 }
 
+const SKIPPED_STATUSES = new Set(['kept', 'kept-history']);
+const HISTORY_KINDS = new Set(['version', 'audit']);
+
+function objectDocId(object) {
+  return object.docId ?? object.metadata?.['doc-id'];
+}
+
 export async function inspectDestination(client, scope, objects, {
-  overwrite = false, requireEmpty = false, onProgress = () => {},
+  overwrite = false, keepExisting = false, requireEmpty = false, onProgress = () => {},
 } = {}) {
+  if (overwrite && keepExisting) throw new Error('--overwrite and --keep-existing cannot be combined');
   const prefix = `${scope.org}/${scope.hlx6Site}/`;
   const existing = await listAll(client, SOURCE_BUCKET, prefix, { onProgress });
-  if (requireEmpty && existing.length && !overwrite) {
-    throw new Error(`HLX6 target contains objects under ${SOURCE_BUCKET}/${prefix}; execution requires --overwrite`);
+  if (requireEmpty && existing.length && !overwrite && !keepExisting) {
+    throw new Error(`HLX6 target contains objects under ${SOURCE_BUCKET}/${prefix}; execution requires --overwrite or --keep-existing`);
   }
   const planKeys = new Set(objects.map((object) => object.key));
   const unexpected = existing.filter((object) => !planKeys.has(object.key));
-  if (unexpected.length) {
+  if (unexpected.length && !keepExisting) {
     throw new Error(`Destination contains unplanned objects; refusing to write: ${unexpected.map((object) => object.key).join(', ')}`);
   }
 
@@ -61,12 +69,40 @@ export async function inspectDestination(client, scope, objects, {
     }
     const head = await headObject(client, SOURCE_BUCKET, object.key);
     if (!belongsToMigration(head, object)) {
+      // Objects without migration provenance were authored on HLX6 and are preserved as-is.
+      if (keepExisting && !head.metadata?.['da-source-sha256']) {
+        statuses.set(object.key, 'kept');
+        progress(object);
+        continue;
+      }
       throw new Error(`Destination key exists but is not an identical migration object: ${object.key}`);
     }
     statuses.set(object.key, 'exists');
     progress(object);
   }
+  if (keepExisting) {
+    const keptDocIds = new Set(objects
+      .filter((object) => statuses.get(object.key) === 'kept' && !HISTORY_KINDS.has(object.kind))
+      .map(objectDocId).filter(Boolean));
+    for (const object of objects) {
+      if (HISTORY_KINDS.has(object.kind) && statuses.get(object.key) !== 'kept'
+        && keptDocIds.has(objectDocId(object))) {
+        statuses.set(object.key, 'kept-history');
+        progress(object);
+      }
+    }
+  }
   return statuses;
+}
+
+/**
+ * Returns plan objects to migrate, omitting kept target objects and their DA history.
+ * @param {object[]} objects Planned objects.
+ * @param {Map<string,string>} statuses Destination statuses from inspectDestination().
+ * @returns {object[]} Objects still part of the migration.
+ */
+export function activeObjects(objects, statuses) {
+  return objects.filter((object) => !SKIPPED_STATUSES.has(statuses.get(object.key)));
 }
 
 function collectImageReferences(objects, scope, onProgress) {
@@ -180,13 +216,14 @@ function writeRank(kind) {
 }
 
 /**
- * Executes or plans the sample migration. Overwrites require explicit opt-in; no deletes.
+ * Executes or plans the sample migration. Overwrites or kept target objects require explicit opt-in; no deletes.
  */
 export async function runMigration(plan, {
   client,
   scope,
   execute = false,
   overwrite = false,
+  keepExisting = false,
   mediaToken,
   daSourceToken,
   fetchImpl,
@@ -195,10 +232,18 @@ export async function runMigration(plan, {
   onImageUploaded = () => {},
   onImageReused = () => {},
 }) {
-  const statuses = await inspectDestination(client, scope, plan.objects, { overwrite, requireEmpty: execute, onProgress });
+  const statuses = await inspectDestination(client, scope, plan.objects, {
+    overwrite, keepExisting, requireEmpty: execute, onProgress,
+  });
+  const active = activeObjects(plan.objects, statuses);
+  const keptObjects = plan.objects.length - active.length;
+  if (keptObjects) {
+    onProgress({ phase: 'Keeping existing target objects', completed: keptObjects, total: plan.objects.length });
+  }
   if (!execute) {
-    const imageUrls = [...collectImageReferences(plan.objects, scope, onProgress).keys()];
+    const imageUrls = [...collectImageReferences(active, scope, onProgress).keys()];
     onProgress({ phase: 'Collecting image upload candidates (dry run; no uploads)' });
+    const activeSourceKeys = new Set(active.map((object) => object.sourceKey || object.key));
     return {
       dryRun: true,
       statuses,
@@ -206,21 +251,24 @@ export async function runMigration(plan, {
       imageErrors: [],
       uploadedImageUrls: [],
       reusedImageUrls: [],
-      objects: plan.objects.length,
-      urlRewrites: plan.urlRewrites || plan.objects.flatMap((object) => (
-        rewriteDaBody(object, scope).rewrites.map((item) => ({ key: object.sourceKey || object.key, ...item }))
-      )),
+      objects: active.length,
+      keptObjects,
+      urlRewrites: plan.urlRewrites
+        ? plan.urlRewrites.filter(({ key }) => activeSourceKeys.has(key))
+        : active.flatMap((object) => (
+          rewriteDaBody(object, scope).rewrites.map((item) => ({ key: object.sourceKey || object.key, ...item }))
+        )),
     };
   }
 
-  const { replacements, imageErrors, urls, uploadedImageUrls, reusedImageUrls } = await prepareImages(plan.objects, {
+  const { replacements, imageErrors, urls, uploadedImageUrls, reusedImageUrls } = await prepareImages(active, {
     client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused,
   });
-  onProgress({ phase: 'Preparing target objects', completed: 0, total: plan.objects.length });
-  const objects = plan.objects.map((object, index) => {
+  onProgress({ phase: 'Preparing target objects', completed: 0, total: active.length });
+  const objects = active.map((object, index) => {
     const prepared = prepareObject(object, replacements, scope);
     onProgress({
-      phase: 'Preparing target objects', completed: index + 1, total: plan.objects.length,
+      phase: 'Preparing target objects', completed: index + 1, total: active.length,
       key: object.key, sourceKey: object.sourceKey, kind: object.kind, status: 'prepared', bytes: prepared.body.length,
     });
     return prepared;
@@ -272,7 +320,8 @@ export async function runMigration(plan, {
     reusedImageUrls,
     imageErrors,
     urlRewrites: objects.flatMap((object) => object.urlRewrites),
-    objects: plan.objects.length,
+    objects: active.length,
+    keptObjects,
     results,
   };
 }

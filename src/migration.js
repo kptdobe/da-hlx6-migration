@@ -6,12 +6,14 @@ import { rewriteDaBody } from './da-urls.js';
 
 const CONTENT_TYPES = {
   '.avif': 'image/avif',
+  '.csv': 'text/csv',
   '.gif': 'image/gif',
   '.html': 'text/html',
   '.ico': 'image/x-icon',
   '.jpeg': 'image/jpeg',
   '.jpg': 'image/jpeg',
   '.json': 'application/json',
+  '.md': 'text/markdown',
   '.mp4': 'video/mp4',
   '.pdf': 'application/pdf',
   '.png': 'image/png',

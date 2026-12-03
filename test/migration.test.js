@@ -192,6 +192,42 @@ describe('buildMigrationPlan', () => {
       assert.deepEqual(object.body, body);
     }
   });
+  for (const [extension, contentType, path, text] of [
+    ['md', 'text/markdown', '/.da/agent/memory', '# Memory\r\nhttps://content.da.live/kptdobe/sample-content-da/index.html\r\n'],
+    ['csv', 'text/csv', '/media/tagging-sheet', 'name,value\r\n"one,two","three""four"\r\nurl,https://content.da.live/kptdobe/sample-content-da/index.html\r\n'],
+  ]) {
+    it(`preserves ${extension} paths and bytes for current, trash and version objects`, () => {
+      const body = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)]);
+      const current = entry(`${path}.${extension}`, body, { id: `${extension}-id` });
+      const uppercase = entry(`${path}.${extension.toUpperCase()}`, body);
+      const trash = entry(`/.trash/old.${extension}`, body, { path: `sample-content-da${path}.${extension}` });
+      const version = entry(`/.da-versions/${extension}-id/v1.${extension}`, body, {
+        path: `sample-content-da${path}.${extension}`,
+      });
+      const empty = entry(`/empty.${extension}`, '');
+      const sources = [current, uppercase, trash, version, empty];
+      const plan = buildMigrationPlan(sources, scope);
+      assert.equal(plan.objects.length, sources.length);
+      assert.deepEqual(plan.excluded, []);
+      assert.deepEqual(plan.warnings, []);
+      const bySource = new Map(plan.objects.map((object) => [object.sourceKey, object]));
+      for (const source of sources) {
+        const object = bySource.get(source.key);
+        assert.equal(object.contentType, contentType);
+        assert.equal(object.contentEncoding, undefined);
+        assert.deepEqual(object.body, source.body);
+        assert.equal(object.metadata['uncompressed-length'], String(source.body.length));
+      }
+      const target = 'kptdobe/sample-content-hlx6-migrated';
+      assert.equal(bySource.get(current.key).key, `${target}${path}.${extension}`);
+      assert.equal(bySource.get(uppercase.key).key, `${target}${path}.${extension.toUpperCase()}`);
+      assert.equal(bySource.get(trash.key).key, `${target}/.trash/old.${extension}`);
+      assert.equal(bySource.get(trash.key).metadata['doc-path'], `${path}.${extension}`);
+      const versionObject = bySource.get(version.key);
+      assert.equal(versionObject.key, `${target}/.versions/${bySource.get(current.key).docId}/${versionObject.versionUlid}`);
+      assert.equal(versionObject.metadata['doc-path-hint'], `${path}.${extension}`);
+    });
+  }
   it('maps trashed folder markers to child JSON markers while preserving original paths and identity', () => {
     const metadata = { id: 'folder-id', path: 'sample-content-da/en_us/index', timestamp: '1790864889099' };
     const plan = buildMigrationPlan([

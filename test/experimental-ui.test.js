@@ -355,6 +355,21 @@ it('loads separate source/destination configs and explicitly opts into full vali
   assert.ok(invocation.includes('--full-validation'));
   assert.ok(!invocation.includes('--execute'));
   assert.ok(!invocation.includes('--overwrite'));
+  assert.ok(!invocation.includes('--keep-existing'));
+});
+
+it('forwards keepExisting as a read-only dry-run option', async (t) => {
+  let invocation;
+  const { post, finished } = await start(t, {
+    runDryRun: async (args) => {
+      invocation = args;
+      return reportFor(...args.slice(-2));
+    },
+  });
+  await post({ source: 'org/site', keepExisting: true, fullValidation: true });
+  assert.equal((await finished()).keepExisting, true);
+  assert.ok(invocation.includes('--keep-existing') && invocation.includes('--dry-run'));
+  assert.ok(!invocation.includes('--execute') && !invocation.includes('--overwrite'));
 });
 
 it('retains the matching first-pass analysis across full validation and retries, but not scope changes', async (t) => {
@@ -389,7 +404,7 @@ it('retains the matching first-pass analysis across full validation and retries,
   assert.ok(invocations.slice(1).every((args) => args.includes('--full-validation')
     && args.includes('--dry-run') && !args.includes('--execute') && !args.includes('--overwrite')));
 
-  for (const changed of [{ target: 'other/site' }, { ignoredFolders: ['/other'] }]) {
+  for (const changed of [{ target: 'other/site' }, { ignoredFolders: ['/other'] }, { keepExisting: true }]) {
     await post({ ...selection, ...changed, fullValidation: true });
     assert.equal((await finished()).analysisReport, undefined);
   }

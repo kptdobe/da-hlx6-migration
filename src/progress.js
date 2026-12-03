@@ -42,6 +42,10 @@ export function formatMigrationSummary(report, cwd = process.cwd()) {
     const retained = rewritten ? `${errors - rewritten} original URLs retained; ${rewritten} DA URLs rewritten` : 'original URLs retained';
     lines.push(`- **${plural(reused, 'image')} reused**, **${plural(uploaded, 'image')} uploaded**, ${errors ? `**${plural(errors, 'image error')}**; ${retained}` : 'no image errors'}.`);
   }
+  if (report.keptObjects) {
+    const kept = (report.statuses || []).filter(({ status }) => status === 'kept').length;
+    lines.push(`- **${plural(kept, 'existing target object')} kept as-is**; ${plural(report.keptObjects - kept, 'DA history object')} for those paths skipped.`);
+  }
   const configRewrites = report.projectConfig?.status === 'exists' ? 0 : (report.projectConfig?.urlRewrites?.length || 0);
   const urlRewrites = (report.urlRewrites?.length || 0) + configRewrites;
   if (urlRewrites) lines.push(`- **${plural(urlRewrites, 'DA URL rewrite')}**${report.dryRun || blockers.length ? ' planned' : ' applied'} in content and editor config.`);

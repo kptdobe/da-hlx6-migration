@@ -1,6 +1,6 @@
 import { splitExt } from './paths.js';
 
-export const HLX6_EXTENSIONS = ['.avif', '.gif', '.html', '.ico', '.jpeg', '.jpg', '.json', '.mp4', '.pdf', '.png', '.svg'];
+export const HLX6_EXTENSIONS = ['.avif', '.csv', '.gif', '.html', '.ico', '.jpeg', '.jpg', '.json', '.md', '.mp4', '.pdf', '.png', '.svg'];
 
 function byExtension(path) {
   const { ext } = splitExt(path.split('/').pop());

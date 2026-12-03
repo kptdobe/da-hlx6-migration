@@ -34,6 +34,7 @@ Options:
   -x, --execute           execute migration (requires --refresh-source or --resume)
       --role-arn          scoped migration role (default: MIGRATION_ROLE_ARN or shared role)
       --overwrite         allow writes to a nonempty target; writes still require -x
+      --keep-existing     preserve objects authored on the target; skip matching DA paths and their history
   -e, --env-file          credentials/config file (default: .dev.vars)
       --source-dump       plan from a local DA dump instead of scanning live
       --ignore-folder     exclude a site folder and its history (repeatable; metadata reads required)
@@ -128,6 +129,7 @@ export async function migrateCli(args, {
       'full-validation': { type: 'boolean' },
       'role-arn': { type: 'string' },
       overwrite: { type: 'boolean' },
+      'keep-existing': { type: 'boolean' },
       'env-file': { type: 'string', short: 'e', default: '.dev.vars' },
       'refresh-source': { type: 'boolean' },
       resume: { type: 'boolean' },
@@ -149,6 +151,7 @@ export async function migrateCli(args, {
   const [source = `${SAMPLE.org}/${SAMPLE.daSite}`, target = `${SAMPLE.org}/${SAMPLE.hlx6Site}`] = positionals;
   if (!SITE.test(source) || !SITE.test(target)) throw new Error('Invalid source or target: expected org/site');
   if (values.execute && values['dry-run']) throw new Error('--execute and --dry-run cannot be combined');
+  if (values.overwrite && values['keep-existing']) throw new Error('--overwrite and --keep-existing cannot be combined');
   if (values.resume && (!values.execute || !values['source-dump'] || values['refresh-source'])) {
     throw new Error('--resume requires --execute and --source-dump, and cannot be combined with --refresh-source');
   }
@@ -187,7 +190,8 @@ export async function migrateCli(args, {
   }
   const progress = createProgress({ delegate: suppliedProgress, onEvent: (event) => activityLog.write(event) });
   const report = {
-    source, target, dryRun: !execute, overwrite: Boolean(values.overwrite), startedAt,
+    source, target, dryRun: !execute, overwrite: Boolean(values.overwrite),
+    keepExisting: Boolean(values['keep-existing']), startedAt,
     activityLog: { directory: activityLog.directory, format: 'jsonl', maxFileBytes: activityLog.maxFileBytes },
     resume: Boolean(values.resume),
     validation: fullValidation ? 'full' : 'inventory',
@@ -257,13 +261,15 @@ export async function migrateCli(args, {
       progress.log(`Target ${category}: ${objects} objects; ${bytes} stored bytes`);
     }
     if (targetEntries.length) {
-      const description = `HLX6 target contains objects under ${BACKENDS.hlx6.bucket}/${target}/; execution requires --overwrite`;
+      const description = values['keep-existing']
+        ? `HLX6 target contains objects under ${BACKENDS.hlx6.bucket}/${target}/; --keep-existing preserves objects authored on the target`
+        : `HLX6 target contains objects under ${BACKENDS.hlx6.bucket}/${target}/; execution requires --overwrite or --keep-existing`;
       report.warnings.push({
         id: 'target-exists', severity: 'warning', description, count: targetEntries.length,
         items: targetEntries.map(({ key }) => key),
       });
       progress.log(`Warning: ${description}`);
-      if (execute && !values.overwrite) throw new Error(description);
+      if (execute && !values.overwrite && !values['keep-existing']) throw new Error(description);
     }
     if (execute) {
       scope = createScope({
@@ -414,7 +420,7 @@ export async function migrateCli(args, {
     report.statuses = [];
     report.results = [];
     const result = await progress.run(execute ? 'Running migration' : 'Inspecting target and planning images', () => runMigration(plan, {
-      client: hlxClient, scope, execute, overwrite: values.overwrite,
+      client: hlxClient, scope, execute, overwrite: values.overwrite, keepExisting: values['keep-existing'],
       mediaToken: apiToken, daSourceToken: apiToken, fetchImpl: configOptions.fetchImpl,
       onProgress: (event) => {
         if (event.phase === 'Checking destination conflicts' && event.key && event.status) {
@@ -431,6 +437,7 @@ export async function migrateCli(args, {
       onImageReused: (url) => report.reusedImageUrls.push(url),
     }));
     report.objects = result.objects;
+    report.keptObjects = result.keptObjects;
     report.imageUrls = result.imageUrls;
     report.uploadedImageUrls = result.uploadedImageUrls || [];
     report.reusedImageUrls = result.reusedImageUrls || [];
@@ -442,7 +449,7 @@ export async function migrateCli(args, {
       report.projectConfig = await progress.run('Migrating project config', () => migrateProjectConfig({ ...configOptions, execute: true }));
     }
     progress.log(`Project config: ${report.projectConfig.status}`);
-    progress.log(`Objects: ${result.objects}; image candidates: ${result.imageUrls.length}; reused: ${report.reusedImageUrls.length}; uploaded: ${report.uploadedImageUrls.length}; failed URLs retained: ${report.imageErrors.length}`);
+    progress.log(`Objects: ${result.objects}; kept existing/skipped history: ${result.keptObjects}; image candidates: ${result.imageUrls.length}; reused: ${report.reusedImageUrls.length}; uploaded: ${report.uploadedImageUrls.length}; failed URLs retained: ${report.imageErrors.length}`);
   } catch (error) {
     report.blockers.push(error.message);
     if (error.storageError) report.storageError = error.storageError;
