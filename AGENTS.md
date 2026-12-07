@@ -2,6 +2,18 @@
 
 ## Running migrations
 
+When the user asks for a migration (including "full migration" or "migrate and cut over"), run the whole flow end to end without stopping for confirmation between steps. Only involve the user when something goes wrong (blockers, failures, unexpected state).
+
+- Run the full-validation dry run and the execution as one chained command, so the execution only starts when the dry run has no blockers (`bin/migrate.js` exits nonzero on blockers):
+
+	```bash
+	node bin/migrate.js <source> <target> --full-validation && node bin/migrate.js <source> <target> --refresh-source -x
+	```
+
+- `-x` includes the cutover. Do not run separate cutover dry runs or ask before cutting over. Use `--no-cutover` only if the user asks for it.
+- If the run is blocked or the cutover fails, diagnose it from the report and activity log, then report to the user. After fixing the cause, re-run only the failed part (e.g. `node bin/cutover.js <target> -x --content-bus-id <targetContentBusId>`).
+- After success, report the outcome: objects written, config state, `DA_SITE_BACKENDS` value.
+
 Applies to every `bin/migrate.js` run: dry runs, full validation and real executions (`-x`).
 
 - Do not redirect, pipe, `tee` or otherwise capture console output to a file (no `> file`, `2>&1 | tee`, `| tail`, etc.). Let the command print to the terminal as-is.
