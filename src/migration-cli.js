@@ -15,6 +15,9 @@ import { readOnlyClient, readOnlyFetch } from './production-dry-run.js';
 import { normalizeIgnoredFolders, selectMigrationEntries } from './migration-selection.js';
 import { createAwsAuth } from './aws-auth.js';
 import { createMigrationLog } from './migration-log.js';
+import {
+  createSiteBackends, effectiveContentBusId, runCutover,
+} from './cutover.js';
 
 const SAMPLE = Object.freeze({
   org: 'kptdobe', daSite: 'sample-content-da', hlx6Site: 'sample-content-hlx6-migrated',
@@ -31,7 +34,10 @@ Execution uses a target-scoped migration role for the requested source and targe
 Options:
       --dry-run           explicitly select read-only inventory (default)
       --full-validation   download source objects for full migration validation
-  -x, --execute           execute migration (requires --refresh-source or --resume)
+  -x, --execute           execute migration (requires --refresh-source or --resume), then cut over:
+                          pin the content bus, switch the content source to sourcebus and set
+                          DA_SITE_BACKENDS to hlx6 (requires CLOUDFLARE_API_TOKEN)
+      --no-cutover        with -x, migrate content only and print the manual cutover steps
       --role-arn          scoped migration role (default: MIGRATION_ROLE_ARN or shared role)
       --overwrite         allow writes to a nonempty target; writes still require -x
       --keep-existing     preserve objects authored on the target; skip matching DA paths and their history
@@ -66,11 +72,6 @@ function summarizeInventory(entries, site, backend) {
     summary[category].bytes += entry.size;
   }
   return summary;
-}
-
-function configuredContentBusId(content) {
-  return typeof content?.fixedContentBusId === 'string' && content.fixedContentBusId
-    ? content.fixedContentBusId : content?.contentBusId;
 }
 
 function verifySourceInventory(saved, live) {
@@ -130,6 +131,7 @@ export async function migrateCli(args, {
       'role-arn': { type: 'string' },
       overwrite: { type: 'boolean' },
       'keep-existing': { type: 'boolean' },
+      'no-cutover': { type: 'boolean' },
       'env-file': { type: 'string', short: 'e', default: '.dev.vars' },
       'refresh-source': { type: 'boolean' },
       resume: { type: 'boolean' },
@@ -155,6 +157,7 @@ export async function migrateCli(args, {
   if (values.resume && (!values.execute || !values['source-dump'] || values['refresh-source'])) {
     throw new Error('--resume requires --execute and --source-dump, and cannot be combined with --refresh-source');
   }
+  if (values['no-cutover'] && !values.execute) throw new Error('--no-cutover requires --execute');
   if (values.execute && !values['refresh-source'] && !values.resume) {
     throw new Error('Execution requires --refresh-source or --resume with a complete --source-dump');
   }
@@ -192,6 +195,7 @@ export async function migrateCli(args, {
   const report = {
     source, target, dryRun: !execute, overwrite: Boolean(values.overwrite),
     keepExisting: Boolean(values['keep-existing']), startedAt,
+    ...(values.execute && { cutover: { status: values['no-cutover'] ? 'skipped' : 'pending' } }),
     activityLog: { directory: activityLog.directory, format: 'jsonl', maxFileBytes: activityLog.maxFileBytes },
     resume: Boolean(values.resume),
     validation: fullValidation ? 'full' : 'inventory',
@@ -221,18 +225,20 @@ export async function migrateCli(args, {
     if (execute && !['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_DEF_URL'].every((key) => process.env[key])) {
       throw new Error('Execution requires read-only R2 credentials in the selected env file');
     }
+    const siteBackends = execute && !values['no-cutover']
+      ? createSiteBackends({ token: process.env.CLOUDFLARE_API_TOKEN, fetchImpl }) : undefined;
     let hlxClient = readOnlyClient(withAwsCredentialErrors(createReadClient('hlx6', {
       retryMode: 'adaptive', credentials: awsAuth.credentials,
     })));
     const targetConfig = await progress.run('Reading target site config', () => getObject(hlxClient,
       'helix-config-bus', `orgs/${org}/sites/${hlx6Site}.json`));
     const config = JSON.parse(targetConfig.body.toString('utf8'));
-    let targetContentBusId = configuredContentBusId(config.content);
+    let targetContentBusId = effectiveContentBusId(config.content);
     try {
       const sourceConfig = await progress.run('Reading source site config', () => getObject(hlxClient,
         'helix-config-bus', `orgs/${daOrg}/sites/${daSite}.json`));
       const sourceContent = JSON.parse(sourceConfig.body.toString('utf8')).content;
-      report.sourceContentBusId = configuredContentBusId(sourceContent);
+      report.sourceContentBusId = effectiveContentBusId(sourceContent);
       if (sourceContent?.fixedContentBusId === true) {
         targetContentBusId = report.sourceContentBusId;
         progress.log('Source fixedContentBusId=true: using source contentBusId for the target migration scope');
@@ -450,6 +456,12 @@ export async function migrateCli(args, {
     }
     progress.log(`Project config: ${report.projectConfig.status}`);
     progress.log(`Objects: ${result.objects}; kept existing/skipped history: ${result.keptObjects}; image candidates: ${result.imageUrls.length}; reused: ${report.reusedImageUrls.length}; uploaded: ${report.uploadedImageUrls.length}; failed URLs retained: ${report.imageErrors.length}`);
+    if (siteBackends) {
+      await runCutover({
+        org, site: hlx6Site, token: apiToken, kv: siteBackends, expectedContentBusId: report.targetContentBusId,
+        execute: true, fetchImpl, run: progress.run, log: progress.log, state: report.cutover,
+      });
+    }
   } catch (error) {
     report.blockers.push(error.message);
     if (error.storageError) report.storageError = error.storageError;

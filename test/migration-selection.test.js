@@ -377,7 +377,7 @@ for (const mode of ['inventory', 'full validation', 'execution']) {
       source, 'org/target', '-e', envFile, '-o', path.join(directory, 'report.json'),
       ...folders.flatMap((folder) => ['--ignore-folder', folder]),
       ...(fullValidation ? ['--full-validation'] : []),
-      ...(execute ? ['-x', '--refresh-source'] : []),
+      ...(execute ? ['-x', '--no-cutover', '--refresh-source'] : []),
     ], {
       progress, tokenProvider: () => 'test',
       fetchImpl: async (url) => {

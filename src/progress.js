@@ -66,12 +66,23 @@ export function formatMigrationSummary(report, cwd = process.cwd()) {
     lines.push(`- ${snapshot}: \`${location(report.sourceDump)}\`.`);
   }
   blockers.forEach((error) => lines.push(`- Blocker: ${error}`));
-  if (!report.dryRun && !blockers.length && report.target) lines.push('', formatPostMigrationSteps(report.target));
+  if (!report.dryRun && report.target) {
+    const { cutover } = report;
+    if (cutover?.status === 'completed') {
+      lines.push('', `**Cutover completed:** content source switched to \`sourcebus\` with \`fixedContentBusId: true\` (contentBusId \`${cutover.config.contentBusId}\`); DA_SITE_BACKENDS \`${cutover.siteBackend.key}\` set to \`hlx6\`.`);
+    } else if (!blockers.length || cutover?.status === 'failed') {
+      if (cutover?.status === 'failed') {
+        const busId = report.targetContentBusId ? ` --content-bus-id ${report.targetContentBusId}` : '';
+        lines.push('', `**Automatic cutover failed.** After fixing the cause, re-run it with \`node bin/cutover.js ${report.target} -x${busId}\`, or complete the steps manually.`);
+      }
+      lines.push('', formatPostMigrationSteps(report.target));
+    }
+  }
   return lines.join('\n');
 }
 
 /**
- * Lists the manual cutover steps required after a successful real migration.
+ * Lists the manual cutover steps, used when automatic cutover is skipped or fails.
  * @param {string} target Target site as org/site.
  * @returns {string} User-facing Markdown instructions.
  */
@@ -82,7 +93,7 @@ export function formatPostMigrationSteps(target) {
     `1. Get the site config: https://api.aem.live/${org}/sites/${site}/config.json`,
     '2. Update the site config `content`:',
     '   - `fixedContentBusId: true` (crucial to not lose existing preview / publish).',
-    '   - `source` must only contain one entry: `"type": "sourceBus"`.',
+    '   - `source` must only contain one entry: `"type": "sourcebus"`.',
     '3. Go to Cloudflare KV `DA_SITE_BACKENDS`: https://dash.cloudflare.com/852dfa4ae1b0d579df29be65b986c101/workers/kv/namespaces/90c6a793da054676b11134d647f0aeaf/metrics',
     `   - Search for key: \`${org}/${site}\`.`,
     '   - Change value from `"da"` to `"hlx6"`.',

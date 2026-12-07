@@ -36,34 +36,36 @@ to the **hlx6** backend (helix-api-service, AWS S3 "source bus").
 
 3. Run `node bin/migrate.js <source-org/source-site> <target-org/target-site>` and review its dry-run report. Source and target may belong to different organizations. Resolve blockers and target conflicts before execution. If the target already holds content authored on HLX6 that must be preserved, add `--keep-existing` (see [Keeping existing target content](#keeping-existing-target-content)).
 
-4. Freeze DA edits, then execute with a fresh source snapshot using `--refresh-source -x`. Keep the freeze in place through verification and cutover.
+4. Freeze DA edits, then execute with a fresh source snapshot using `--refresh-source -x`. A successful run ends with the [cutover](#cutover). To verify the target before cutting over, add `--no-cutover` and run `bin/cutover.js` after step 5. Keep the freeze in place through verification and cutover.
 
-5. Dump the migrated HLX6 target and compare it with the DA snapshot. Confirm the expected content, versions, audit history, and media before changing the site's source URL.
+5. Dump the migrated HLX6 target and compare it with the DA snapshot. Confirm the expected content, versions, audit history, and media.
 
 	```bash
 	node bin/dump.js -b hlx6 <org>/<hlx6-site>
 	node bin/compare.js analysis/<org>/<da-site>/da analysis/<org>/<hlx6-site>/hlx6
 	```
 
-6. Complete the [post-migration steps](#post-migration-steps), verify preview/live content and media, then resume authoring on HLX6.
+6. Make sure the [cutover](#cutover) completed, verify preview/live content and media, then resume authoring on HLX6.
 
-### Post-migration steps
+### Cutover
 
-A successful real execution (`-x`) prints these steps for its target site at the end of the run.
+After a successful content migration, `-x` cuts the target site over automatically, in this order:
 
-1. Get the target site config: `https://api.aem.live/<org>/sites/<site>/config.json`.
-2. Update the site config `content`:
-	- Set `fixedContentBusId` to `true`. This is crucial: without it, existing preview and publish content is lost.
-	- Replace `source` so it contains only one entry: `"type": "sourceBus"`.
+1. Site config `content` (`https://api.aem.live/<org>/sites/<site>/config.json`) is updated in a single request: `fixedContentBusId: true`, the current `contentBusId` unchanged, and `source` replaced by `{ "type": "sourcebus" }`. The pin is crucial: without it, the config service derives a new content bus ID from the source URL and existing preview and publish content is lost. The run then re-reads the config and fails loudly if the content bus changed.
+2. The [`DA_SITE_BACKENDS`](https://dash.cloudflare.com/852dfa4ae1b0d579df29be65b986c101/workers/kv/namespaces/90c6a793da054676b11134d647f0aeaf/metrics) KV entry `<org>/<site>` (lowercase) is set to `hlx6`, only after the config update succeeded.
 
-	```json
-	"content": {
-	  "fixedContentBusId": true,
-	  "source": { "type": "sourceBus" }
-	}
-	```
+Requirements:
+- `CLOUDFLARE_API_TOKEN` in `.dev.vars`: a Cloudflare API token with **Workers KV Storage: Edit** on the DA account. `-x` refuses to start without it unless `--no-cutover` is given. Access is not probed in advance; a denied write fails the cutover only.
+- The DA identity needs `config:write` on the target, and `config:ops` to change `fixedContentBusId` (or the source of a site with `cdn.prod.host`).
 
-3. Open the Cloudflare KV namespace [`DA_SITE_BACKENDS`](https://dash.cloudflare.com/852dfa4ae1b0d579df29be65b986c101/workers/kv/namespaces/90c6a793da054676b11134d647f0aeaf/metrics), search for the key `<org>/<site>`, and change its value from `da` to `hlx6`.
+The cutover refuses to run if the target's configured content bus differs from the one the migration used. If it fails (e.g. a permission error), the content stays migrated, the KV entry is left unchanged when the config step failed, and the summary prints the re-run command. Each step is skipped when already done, so re-running is safe:
+
+```bash
+node bin/cutover.js <org>/<site>                                  # dry run: reads config and KV only
+node bin/cutover.js <org>/<site> -x --content-bus-id <targetContentBusId-from-report>
+```
+
+Without `--content-bus-id`, `bin/cutover.js` keeps the content bus currently configured. The JSON report records progress under `cutover`. With `--no-cutover`, or if the cutover fails, the summary also prints the equivalent manual steps.
 
 `bin/migrate.js` supports arbitrary source and target organizations/sites. Execution resolves and validates both content bus IDs from live site configs and assumes a migration role scoped to the target. Legacy string-valued `fixedContentBusId` settings remain supported. The runner copies a fresh snapshot; it does not provide live delta synchronization or delete source objects.
 
@@ -76,6 +78,7 @@ node bin/dump.js -b da   <org/site>             # download a site to analysis/<o
 node bin/dump.js -b hlx6 <org/site>             # download a site to analysis/<org>/<site>/hlx6
 node bin/compare.js <da-dump> <hlx6-dump>       # structural diff
 node bin/preflight.js -v <org/site>             # migration blockers for a da site
+node bin/cutover.js <org/site>                  # (re-)run the HLX6 cutover; dry run without -x
 npm test && npm run lint
 ```
 
@@ -160,7 +163,7 @@ Keep DA edits frozen through verification and cutover. Resume does not bypass
 target conflicts or overwrite protection. Full validation and execution obtain
 DA authentication before loading or downloading source bodies.
 
-Execution additionally requires the dedicated `da-hlx6-migration` AWS role, the R2 read-only credentials, and a DA auth token whose identity is authorized for DA config/image reads and target `media:upload`, `config:read`, and `config:write`. The runner obtains one token from the local `da-auth/src/cli.js token` helper, or uses `DA_CONFIG_TOKEN` if supplied, and shares it across these API calls. No separate target-specific bearer tokens are required. Put the R2 settings and any optional AWS profile/role settings in `.dev.vars`, then run `node bin/migrate.js <source-org/source-site> <target-org/target-site> --refresh-source -x`. It has no delete path and refuses unplanned target objects.
+Execution additionally requires the dedicated `da-hlx6-migration` AWS role, the R2 read-only credentials, and a DA auth token whose identity is authorized for DA config/image reads and target `media:upload`, `config:read`, and `config:write`. The runner obtains one token from the local `da-auth/src/cli.js token` helper, or uses `DA_CONFIG_TOKEN` if supplied, and shares it across these API calls. No separate target-specific bearer tokens are required. Put the R2 settings, `CLOUDFLARE_API_TOKEN` (see [Cutover](#cutover)) and any optional AWS profile/role settings in `.dev.vars`, then run `node bin/migrate.js <source-org/source-site> <target-org/target-site> --refresh-source -x`. It has no delete path and refuses unplanned target objects.
 
 ### AWS / KLAM browser authentication
 

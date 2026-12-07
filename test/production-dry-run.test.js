@@ -174,7 +174,7 @@ it('resumes complete snapshots only when live source inventory still matches, wi
       let authenticated = false;
       try {
         const report = await migrateCli([
-          'source-org/source-site', 'target-org/target-site', '--execute', '--resume',
+          'source-org/source-site', 'target-org/target-site', '--execute', '--no-cutover', '--resume',
           '--source-dump', dump, '-e', envFile, '-o', path.join(directory, `${scenario}.json`),
         ], {
           progress,
@@ -391,7 +391,7 @@ it('executes cross-org migrations with resolved bus IDs and target-only writes',
   const progress = { summary() {}, log(message) { messages.push(message); }, onProgress() {}, close() {}, async run(label, operation) { return operation(); } };
   try {
     const report = await migrateCli([
-      'source-org/source-site', 'target-org/target-site', '-x', '--refresh-source', '--role-arn', roleArn,
+      'source-org/source-site', 'target-org/target-site', '-x', '--no-cutover', '--refresh-source', '--role-arn', roleArn,
       '-e', envFile, '-o', path.join(directory, 'report.json'),
     ], {
       progress,
@@ -509,7 +509,7 @@ it('uses the source content bus ID for both scopes when its fixed-ID flag is tru
       });
       let scopedClientCreated = false;
       const report = await migrateCli([
-        'source-org/source-site', 'target-org/target-site', '-x', '--refresh-source',
+        'source-org/source-site', 'target-org/target-site', '-x', '--no-cutover', '--refresh-source',
         '-e', envFile, '-o', path.join(directory, `${scenario}.json`),
       ], {
         progress,
@@ -543,12 +543,13 @@ it('uses the source content bus ID for both scopes when its fixed-ID flag is tru
 it('blocks invalid execution configs and roles before constructing a write client', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'migration-scope-blockers-'));
   const envFile = path.join(directory, 'env');
-  const envKeys = ['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_DEF_URL'];
+  const envKeys = ['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_DEF_URL', 'CLOUDFLARE_API_TOKEN'];
   const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
   await fs.writeFile(envFile, 'S3_ACCESS_KEY_ID=test\nS3_SECRET_ACCESS_KEY=test\nS3_DEF_URL=https://example.com\n');
+  delete process.env.CLOUDFLARE_API_TOKEN;
   const progress = { summary() {}, log() {}, onProgress() {}, close() {}, async run(label, operation) { return operation(); } };
   try {
-    for (const scenario of ['missing-source', 'invalid-source-id', 'invalid-target-id', 'invalid-role']) {
+    for (const scenario of ['missing-source', 'invalid-source-id', 'invalid-target-id', 'invalid-role', 'missing-cloudflare-token']) {
       const objects = {
         'orgs/target-org/sites/target-site.json': { body: JSON.stringify({ content: {
           contentBusId: scenario === 'invalid-target-id' ? '*' : 'b'.repeat(59),
@@ -560,7 +561,7 @@ it('blocks invalid execution configs and roles before constructing a write clien
       };
       const configs = fakeClient(objects);
       const report = await migrateCli([
-        'source-org/source-site', 'target-org/target-site', '-x', '--refresh-source',
+        'source-org/source-site', 'target-org/target-site', '-x', ...(scenario === 'missing-cloudflare-token' ? [] : ['--no-cutover']), '--refresh-source',
         '--role-arn', scenario === 'invalid-role' ? 'not-an-arn' : 'arn:aws:iam::123456789012:role/migration',
         '-e', envFile, '-o', path.join(directory, `${scenario}.json`),
       ], {
@@ -575,6 +576,7 @@ it('blocks invalid execution configs and roles before constructing a write clien
         'invalid-source-id': /Invalid daContentBusId/,
         'invalid-target-id': /valid target content bus ID/,
         'invalid-role': /valid IAM migration role ARN/,
+        'missing-cloudflare-token': /CLOUDFLARE_API_TOKEN is required/,
       };
       assert.match(report.blockers[0], expected[scenario]);
       assert.equal(report.results, undefined);
@@ -613,7 +615,7 @@ it('retains completed write and image counts in the report and final summary aft
   let downloadedSource;
   try {
     const report = await migrateCli([
-      'source-org/source-site', 'target-org/target-site', '-x', '--refresh-source',
+      'source-org/source-site', 'target-org/target-site', '-x', '--no-cutover', '--refresh-source',
       '-e', envFile, '-o', path.join(directory, 'report.json'),
     ], {
       progress, createReadClient: (backend) => (backend === 'da' ? da : configs), tokenProvider: () => 'test-token',
@@ -720,7 +722,7 @@ it('requires explicit overwrite for any target-prefix object before downloading 
         });
         let writeClientCreated = false;
         const report = await migrateCli([
-          'source-org/source-site', 'target-org/target-site', '-x', '--refresh-source',
+          'source-org/source-site', 'target-org/target-site', '-x', '--no-cutover', '--refresh-source',
           ...(overwrite ? ['--overwrite'] : []), '-e', envFile,
           '-o', path.join(directory, `${scenario}-${overwrite}.json`),
         ], {

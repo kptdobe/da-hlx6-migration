@@ -225,3 +225,23 @@ it('records stage failures and progress while preserving an injected UI progress
   } finally { progress.close(); }
   assert.deepEqual(calls.at(-1), ['close']);
 });
+
+it('reports a completed cutover instead of manual steps, and a failed one with the re-run command', () => {
+  const base = {
+    dryRun: false, startedAt: '2026-10-12T00:00:00.000Z', finishedAt: '2026-10-12T00:00:01.000Z',
+    target: 'acme/web', targetContentBusId: 'b'.repeat(59), warnings: [],
+  };
+  const completed = formatMigrationSummary({
+    ...base, blockers: [], cutover: {
+      status: 'completed', config: { contentBusId: 'b'.repeat(59) }, siteBackend: { key: 'acme/web' },
+    },
+  });
+  assert.match(completed, /Cutover completed.*sourcebus.*fixedContentBusId: true.*`acme\/web` set to `hlx6`/);
+  assert.doesNotMatch(completed, /Post-migration steps/);
+  const failed = formatMigrationSummary({ ...base, blockers: ['403'], cutover: { status: 'failed' } });
+  assert.match(failed, new RegExp(`node bin/cutover.js acme/web -x --content-bus-id ${'b'.repeat(59)}`));
+  assert.match(failed, /Post-migration steps/);
+  const skipped = formatMigrationSummary({ ...base, blockers: [], cutover: { status: 'skipped' } });
+  assert.match(skipped, /Post-migration steps/);
+  assert.doesNotMatch(skipped, /Automatic cutover failed/);
+});
