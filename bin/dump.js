@@ -11,7 +11,7 @@ Read-only: downloads every object of a site (bodies + metadata) to a local folde
 
 Options:
   -b, --backend    da (R2) or hlx6 (S3)                       (required)
-  -o, --out        output folder              (default: analysis/<backend>/<org>/<site>)
+  -o, --out        output folder              (default: analysis/<org>/<site>/<backend>)
       --bucket     bucket override            (default: ${BACKENDS.da.bucket} / ${BACKENDS.hlx6.bucket})
   -e, --env-file  local env file for da (default: .dev.vars)
       --no-bodies  only fetch metadata (HEAD)
@@ -39,7 +39,7 @@ if (values.help || !org || !site || !BACKENDS[values.backend]) {
 
 const backend = values.backend;
 const bucket = values.bucket || BACKENDS[backend].bucket;
-const outDir = values.out || path.join('analysis', backend, org, site);
+const outDir = values.out || path.join('analysis', org, site, backend);
 const progress = createProgress();
 progress.summary(`DUMP; read-only remote access; concurrency=${values.concurrency}`, {
   org, repo: site, backend, bucket,

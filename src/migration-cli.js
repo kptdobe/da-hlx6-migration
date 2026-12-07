@@ -20,7 +20,7 @@ const SAMPLE = Object.freeze({
   org: 'kptdobe', daSite: 'sample-content-da', hlx6Site: 'sample-content-hlx6-migrated',
 });
 const ROLE_ARN = 'arn:aws:iam::118435662149:role/da-hlx6-migration';
-const SAMPLE_DUMP = path.join('analysis', 'da', SAMPLE.org, SAMPLE.daSite);
+const SAMPLE_DUMP = path.join('analysis', SAMPLE.org, SAMPLE.daSite, 'da');
 const SITE = /^[a-z0-9][a-z0-9-]{0,62}\/[a-z0-9][a-z0-9-]{0,62}$/;
 const USAGE = `Usage: node bin/migrate.js [options] <source-org/source-site> <target-org/target-site>
 
@@ -42,7 +42,7 @@ Options:
       --resume            execute a complete --source-dump after verifying live inventory
       --concurrency       download workers (1..64, default: 24)
       --listing-concurrency listing workers (1..32, default: 8)
-  -o, --out               new JSON report path (default: timestamped file in analysis/)
+  -o, --out               new JSON report path (default: timestamped file in analysis/<source-org>/<source-site>/)
   -h, --help`;
 
 function summarizeInventory(entries, site, backend) {
@@ -177,7 +177,7 @@ export async function migrateCli(args, {
   });
   const sourceDump = values['source-dump'] || (execute && !positionals.length ? SAMPLE_DUMP : undefined);
   const startedAt = new Date().toISOString();
-  const out = values.out || path.join('analysis',
+  const out = values.out || path.join('analysis', daOrg, daSite,
     `migration-${daOrg}-${daSite}-to-${org}-${hlx6Site}-${startedAt.replaceAll(':', '-')}.json`);
   await fs.mkdir(path.dirname(out), { recursive: true });
   const reportFile = await fs.open(out, 'wx', 0o600);

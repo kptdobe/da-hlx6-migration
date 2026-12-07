@@ -9,10 +9,10 @@ Applies to every `bin/migrate.js` run: dry runs, full validation and real execut
 - Report the activity log path to the user as soon as the run starts so they can follow it:
 
 	```bash
-	tail -n 50 -F analysis/<report-name>.json.logs/current.jsonl
+	tail -n 50 -F analysis/<org>/<site>/<report-name>.json.logs/current.jsonl
 	```
 
 - To check progress or diagnose failures, read the log file (and the JSON report), not the console. Logs rotate at 10 MiB into `000001.jsonl`, `000002.jsonl`, ...; read numbered parts in order, then `current.jsonl`. Search with targeted reads (`grep`, `jq`, bounded `tail`) rather than dumping whole files.
-- Logs and reports may contain confidential paths, URLs and error details. Keep them under `analysis/` (git-ignored) and do not copy them elsewhere.
+- Logs and reports may contain confidential paths, URLs and error details. Keep them under `analysis/<org>/<site>/` (git-ignored) and do not copy them elsewhere.
 
 See the README section "Persistent activity logs" for the log format.

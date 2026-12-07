@@ -42,7 +42,7 @@ to the **hlx6** backend (helix-api-service, AWS S3 "source bus").
 
 	```bash
 	node bin/dump.js -b hlx6 <org>/<hlx6-site>
-	node bin/compare.js analysis/da/<org>/<da-site> analysis/hlx6/<org>/<hlx6-site>
+	node bin/compare.js analysis/<org>/<da-site>/da analysis/<org>/<hlx6-site>/hlx6
 	```
 
 6. Complete the [post-migration steps](#post-migration-steps), verify preview/live content and media, then resume authoring on HLX6.
@@ -72,8 +72,8 @@ Credentials and runtime settings are loaded from the local, git-ignored `.dev.va
 
 ```bash
 npm install
-node bin/dump.js -b da   <org/site>             # download a site to analysis/da/<org>/<site>
-node bin/dump.js -b hlx6 <org/site>             # download a site to analysis/hlx6/<org>/<site>
+node bin/dump.js -b da   <org/site>             # download a site to analysis/<org>/<site>/da
+node bin/dump.js -b hlx6 <org/site>             # download a site to analysis/<org>/<site>/hlx6
 node bin/compare.js <da-dump> <hlx6-dump>       # structural diff
 node bin/preflight.js -v <org/site>             # migration blockers for a da site
 npm test && npm run lint
@@ -95,7 +95,8 @@ It is not a readiness guarantee: orphan detection, migration planning, image
 planning, destination ownership and project-config comparison require full validation.
 Reports include source/target stored object counts, byte totals, inventory
 categories, warnings, blockers, skipped checks and resolved bus IDs.
-Reports are owner-only JSON files under `analysis/`; `-o` selects a new path.
+Reports are owner-only JSON files under `analysis/<source-org>/<source-site>/`; `-o` selects a new path.
+Every generated output belongs under an `analysis/<org>/<site>/` folder.
 
 ### Persistent activity logs
 
@@ -105,7 +106,7 @@ Its location is printed before credentials are loaded, included in the final
 summary, and saved as `activityLog.directory` in the JSON report.
 
 ```bash
-tail -n 50 -F analysis/<report-name>.json.logs/current.jsonl
+tail -n 50 -F analysis/<org>/<site>/<report-name>.json.logs/current.jsonl
 ```
 
 LLM agents running migrations must use this log instead of redirecting console

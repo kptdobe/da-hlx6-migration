@@ -4,7 +4,7 @@ Source projects: `kptdobe/sample-content-da` (R2 `aem-content`) and `kptdobe/sam
 
 ## Method
 1. List both prefixes at the storage level. Capture key, size, ETag, content-type, content-encoding, all user metadata and LastModified.
-2. Download everything into `analysis/{da,hlx6}/` (git-ignored). Gunzip hlx6 bodies.
+2. Download everything into `analysis/<org>/<site>/{da,hlx6}/` (git-ignored). Gunzip hlx6 bodies.
 3. Normalize volatile values: UUID, ULID, epoch/ISO timestamps, ETags and emails become placeholders.
 4. Map keys using the rules in [02](02-storage-model.md), then diff:
    - key sets: unmatched on either side
@@ -35,10 +35,10 @@ Source projects: `kptdobe/sample-content-da` (R2 `aem-content`) and `kptdobe/sam
 
 ## Tooling
 ```bash
-node bin/dump.js -b da   kptdobe/sample-content-da     # -> analysis/da/...
-node bin/dump.js -b hlx6 kptdobe/sample-content-hlx6   # -> analysis/hlx6/...
-node bin/compare.js -o analysis/report.json analysis/da/kptdobe/sample-content-da analysis/hlx6/kptdobe/sample-content-hlx6
-node bin/preflight.js -v --dump analysis/da/kptdobe/sample-content-da
+node bin/dump.js -b da   kptdobe/sample-content-da     # -> analysis/kptdobe/sample-content-da/da
+node bin/dump.js -b hlx6 kptdobe/sample-content-hlx6   # -> analysis/kptdobe/sample-content-hlx6/hlx6
+node bin/compare.js -o analysis/kptdobe/sample-content-da/report.json analysis/kptdobe/sample-content-da/da analysis/kptdobe/sample-content-hlx6/hlx6
+node bin/preflight.js -v --dump analysis/kptdobe/sample-content-da/da
 ```
 
 ## Findings (run of 2026-10-01)
