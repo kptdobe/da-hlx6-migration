@@ -244,4 +244,9 @@ it('reports a completed cutover instead of manual steps, and a failed one with t
   const skipped = formatMigrationSummary({ ...base, blockers: [], cutover: { status: 'skipped' } });
   assert.match(skipped, /Post-migration steps/);
   assert.doesNotMatch(skipped, /Automatic cutover failed/);
+  const crossSite = formatMigrationSummary({
+    ...base, source: 'acme/old', blockers: [], cutover: { status: 'skipped', reason: 'source-differs-from-target' },
+  });
+  assert.match(crossSite, /No cutover:.*`acme\/old` differs from target `acme\/web`/);
+  assert.doesNotMatch(crossSite, /Post-migration steps|bin\/cutover\.js/);
 });

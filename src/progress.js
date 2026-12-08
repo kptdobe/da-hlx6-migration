@@ -70,6 +70,8 @@ export function formatMigrationSummary(report, cwd = process.cwd()) {
     const { cutover } = report;
     if (cutover?.status === 'completed') {
       lines.push('', `**Cutover completed:** content source switched to \`sourcebus\` with \`fixedContentBusId: true\` (contentBusId \`${cutover.config.contentBusId}\`); DA_SITE_BACKENDS \`${cutover.siteBackend.key}\` set to \`hlx6\`.`);
+    } else if (cutover?.reason === 'source-differs-from-target') {
+      lines.push('', `**No cutover:** source \`${report.source}\` differs from target \`${report.target}\`; cutover only applies when they are the same site.`);
     } else if (!blockers.length || cutover?.status === 'failed') {
       if (cutover?.status === 'failed') {
         const busId = report.targetContentBusId ? ` --content-bus-id ${report.targetContentBusId}` : '';

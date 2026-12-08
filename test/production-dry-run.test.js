@@ -560,8 +560,10 @@ it('blocks invalid execution configs and roles before constructing a write clien
         body: JSON.stringify({ content: { contentBusId: scenario === 'invalid-source-id' ? '*' : 'a'.repeat(59) } }),
       };
       const configs = fakeClient(objects);
+      // Cross-site runs never cut over, so missing-source also proves no Cloudflare token is required.
       const report = await migrateCli([
-        'source-org/source-site', 'target-org/target-site', '-x', ...(scenario === 'missing-cloudflare-token' ? [] : ['--no-cutover']), '--refresh-source',
+        scenario === 'missing-cloudflare-token' ? 'target-org/target-site' : 'source-org/source-site', 'target-org/target-site', '-x',
+        ...(['missing-cloudflare-token', 'missing-source'].includes(scenario) ? [] : ['--no-cutover']), '--refresh-source',
         '--role-arn', scenario === 'invalid-role' ? 'not-an-arn' : 'arn:aws:iam::123456789012:role/migration',
         '-e', envFile, '-o', path.join(directory, `${scenario}.json`),
       ], {
@@ -579,6 +581,9 @@ it('blocks invalid execution configs and roles before constructing a write clien
         'missing-cloudflare-token': /CLOUDFLARE_API_TOKEN is required/,
       };
       assert.match(report.blockers[0], expected[scenario]);
+      if (scenario === 'missing-source') {
+        assert.deepEqual(report.cutover, { status: 'skipped', reason: 'source-differs-from-target' });
+      }
       assert.equal(report.results, undefined);
       assert.ok(configs.calls.every((name) => ['GetObjectCommand', 'ListObjectsV2Command'].includes(name)));
     }

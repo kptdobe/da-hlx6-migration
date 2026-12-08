@@ -36,7 +36,8 @@ Options:
       --full-validation   download source objects for full migration validation
   -x, --execute           execute migration (requires --refresh-source or --resume), then cut over:
                           pin the content bus, switch the content source to sourcebus and set
-                          DA_SITE_BACKENDS to hlx6 (requires CLOUDFLARE_API_TOKEN)
+                          DA_SITE_BACKENDS to hlx6 (requires CLOUDFLARE_API_TOKEN); never cuts
+                          over when source and target differ
       --no-cutover        with -x, migrate content only and print the manual cutover steps
       --role-arn          scoped migration role (default: MIGRATION_ROLE_ARN or shared role)
       --overwrite         allow writes to a nonempty target; writes still require -x
@@ -192,10 +193,16 @@ export async function migrateCli(args, {
     throw error;
   }
   const progress = createProgress({ delegate: suppliedProgress, onEvent: (event) => activityLog.write(event) });
+  // Cutover only applies to in-place migrations: it would route the target to HLX6 while
+  // authors still edit a different DA source site.
+  const crossSite = source !== target;
+  const cutover = crossSite
+    ? { status: 'skipped', reason: 'source-differs-from-target' }
+    : { status: values['no-cutover'] ? 'skipped' : 'pending' };
   const report = {
     source, target, dryRun: !execute, overwrite: Boolean(values.overwrite),
     keepExisting: Boolean(values['keep-existing']), startedAt,
-    ...(values.execute && { cutover: { status: values['no-cutover'] ? 'skipped' : 'pending' } }),
+    ...(values.execute && { cutover }),
     activityLog: { directory: activityLog.directory, format: 'jsonl', maxFileBytes: activityLog.maxFileBytes },
     resume: Boolean(values.resume),
     validation: fullValidation ? 'full' : 'inventory',
@@ -225,7 +232,8 @@ export async function migrateCli(args, {
     if (execute && !['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_DEF_URL'].every((key) => process.env[key])) {
       throw new Error('Execution requires read-only R2 credentials in the selected env file');
     }
-    const siteBackends = execute && !values['no-cutover']
+    if (execute && crossSite) progress.log('Cutover disabled: source and target differ');
+    const siteBackends = execute && cutover.status === 'pending'
       ? createSiteBackends({ token: process.env.CLOUDFLARE_API_TOKEN, fetchImpl }) : undefined;
     let hlxClient = readOnlyClient(withAwsCredentialErrors(createReadClient('hlx6', {
       retryMode: 'adaptive', credentials: awsAuth.credentials,

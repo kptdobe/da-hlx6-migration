@@ -36,7 +36,7 @@ to the **hlx6** backend (helix-api-service, AWS S3 "source bus").
 
 3. Run `node bin/migrate.js <source-org/source-site> <target-org/target-site>` and review its dry-run report. Source and target may belong to different organizations. Resolve blockers and target conflicts before execution. If the target already holds content authored on HLX6 that must be preserved, add `--keep-existing` (see [Keeping existing target content](#keeping-existing-target-content)).
 
-4. Freeze DA edits, then execute with a fresh source snapshot using `--refresh-source -x`. A successful run ends with the [cutover](#cutover). To verify the target before cutting over, add `--no-cutover` and run `bin/cutover.js` after step 5. Keep the freeze in place through verification and cutover.
+4. Freeze DA edits, then execute with a fresh source snapshot using `--refresh-source -x`. A successful run ends with the [cutover](#cutover) (only when source and target are the same site). To verify the target before cutting over, add `--no-cutover` and run `bin/cutover.js` after step 5. Keep the freeze in place through verification and cutover.
 
 5. Dump the migrated HLX6 target and compare it with the DA snapshot. Confirm the expected content, versions, audit history, and media.
 
@@ -55,8 +55,10 @@ After a successful content migration, `-x` cuts the target site over automatical
 2. The [`DA_SITE_BACKENDS`](https://dash.cloudflare.com/852dfa4ae1b0d579df29be65b986c101/workers/kv/namespaces/90c6a793da054676b11134d647f0aeaf/metrics) KV entry `<org>/<site>` (lowercase) is set to `hlx6`, only after the config update succeeded.
 
 Requirements:
-- `CLOUDFLARE_API_TOKEN` in `.dev.vars`: a Cloudflare API token with **Workers KV Storage: Edit** on the DA account. `-x` refuses to start without it unless `--no-cutover` is given. Access is not probed in advance; a denied write fails the cutover only.
+- `CLOUDFLARE_API_TOKEN` in `.dev.vars`: a Cloudflare API token with **Workers KV Storage: Edit** on the DA account. `-x` refuses to start without it unless `--no-cutover` is given or source and target differ. Access is not probed in advance; a denied write fails the cutover only.
 - The DA identity needs `config:write` on the target, and `config:ops` to change `fixedContentBusId` (or the source of a site with `cdn.prod.host`).
+
+The cutover never runs when the source and target differ (`<source-org/source-site>` ≠ `<target-org/target-site>`): `-x` then only migrates content, does not require `CLOUDFLARE_API_TOKEN`, records `cutover.status: "skipped"` with `reason: "source-differs-from-target"`, and prints no cutover steps.
 
 The cutover refuses to run if the target's configured content bus differs from the one the migration used. If it fails (e.g. a permission error), the content stays migrated, the KV entry is left unchanged when the config step failed, and the summary prints the re-run command. Each step is skipped when already done, so re-running is safe:
 
