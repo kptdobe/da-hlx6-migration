@@ -146,3 +146,51 @@ export function getDaAuthToken({ token = process.env.DA_CONFIG_TOKEN, execute = 
     { cwd: PROJECT_ROOT, encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] },
   ).trim();
 }
+
+/**
+ * Returns the email api.aem.live resolves for a DA token, or undefined when it does not
+ * recognize it. A token can be unexpired yet rejected (e.g. a revoked IMS session), in which
+ * case config calls fail with 403 "[admin] not authorized".
+ * @param {string} token
+ * @param {Function} [fetchImpl]
+ * @returns {Promise<string|undefined>}
+ */
+export async function verifyDaToken(token, fetchImpl = fetch) {
+  const response = await fetchImpl('https://api.aem.live/profile', { headers: { authorization: `Bearer ${token}` } });
+  if (!response.ok) {
+    await response.body?.cancel?.();
+    return undefined;
+  }
+  return (await response.json())?.profile?.email || undefined;
+}
+
+/**
+ * Creates a DA token provider that verifies the token with api.aem.live and, when it is not
+ * accepted, clears it and waits for a browser sign-in before continuing.
+ * @param {object} [options]
+ * @returns {({log}?: {log?: Function}) => Promise<string>}
+ */
+export function createDaTokenProvider({
+  fetchImpl = fetch,
+  override = process.env.DA_CONFIG_TOKEN,
+  getToken = getValidToken,
+  clearToken = clearStoredToken,
+} = {}) {
+  return async ({ log = console.info } = {}) => {
+    if (override) {
+      if (!await verifyDaToken(override, fetchImpl)) {
+        throw new Error('DA_CONFIG_TOKEN is not accepted by api.aem.live (expired or revoked); replace or unset it to sign in through the browser');
+      }
+      return override;
+    }
+    const token = await getToken({ log });
+    if (await verifyDaToken(token, fetchImpl)) return token;
+    log('DA sign-in is no longer accepted by api.aem.live (expired or revoked session). Sign in again in the browser; the run continues afterwards.');
+    await clearToken();
+    const fresh = await getToken({ log });
+    const email = await verifyDaToken(fresh, fetchImpl);
+    if (!email) throw new Error('DA sign-in is still not accepted by api.aem.live after signing in again');
+    log(`DA sign-in accepted for ${email}`);
+    return fresh;
+  };
+}

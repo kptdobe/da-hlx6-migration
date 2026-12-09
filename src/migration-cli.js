@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { BACKENDS, applyDevVars, createClient, createMigrationClient, getObject, headObject, listSharded } from './storage.js';
 import { scanSite, readDump, writeDump } from './dump.js';
@@ -15,6 +14,7 @@ import { readOnlyClient, readOnlyFetch } from './production-dry-run.js';
 import { normalizeIgnoredFolders, selectMigrationEntries } from './migration-selection.js';
 import { createAwsAuth } from './aws-auth.js';
 import { createMigrationLog } from './migration-log.js';
+import { createDaTokenProvider } from './auth.js';
 import { writeJsonFile } from './json-stream.js';
 import {
   createSiteBackends, effectiveContentBusId, runCutover,
@@ -116,9 +116,7 @@ function withAwsCredentialErrors(client) {
 export async function migrateCli(args, {
   createReadClient = createClient,
   createWriteClient = createMigrationClient,
-  tokenProvider = () => process.env.DA_CONFIG_TOKEN || execFileSync('/Users/acapt/work/dev/helix/da/da-auth/src/cli.js', ['token'], {
-    encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'],
-  }).trim(),
+  tokenProvider = createDaTokenProvider(),
   fetchImpl = fetch,
   progress: suppliedProgress,
   awsAuth: suppliedAwsAuth,
@@ -298,7 +296,7 @@ export async function migrateCli(args, {
       progress.log(`Execution scope: source=${source}; target=${target}; role=${roleArn}; content writes=${scope.write[0].prefix}`);
     }
     const apiToken = fullValidation
-      ? await progress.run('Obtaining DA auth token (not logged)', tokenProvider) : undefined;
+      ? await progress.run('Obtaining DA auth token (not logged)', () => tokenProvider({ log: progress.log })) : undefined;
     const selectEntries = (client, onExcluded = (entry) => report.excluded.push(entry)) => async (listed) => {
       if (!listed.length || listed.some((entry) => !entry.key.startsWith(`${source}/`))) {
         throw new Error('Source is empty or contains keys outside the requested DA site');

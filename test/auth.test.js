@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { getDaAuthToken, readDaSession, createDaAuth } from '../src/auth.js';
+import { getDaAuthToken, readDaSession, createDaAuth, createDaTokenProvider } from '../src/auth.js';
 
 const PROJECT_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -131,5 +131,46 @@ describe('getDaAuthToken', () => {
       encoding: 'utf8',
       stdio: ['inherit', 'pipe', 'inherit'],
     });
+  });
+});
+
+describe('createDaTokenProvider', () => {
+  const profileFetch = (accepted) => async (url, { headers }) => {
+    assert.equal(url, 'https://api.aem.live/profile');
+    const token = headers.authorization.slice('Bearer '.length);
+    return Response.json({ profile: accepted.includes(token) ? { email: 'user@example.com' } : {} });
+  };
+
+  it('returns an accepted token without signing in again', async () => {
+    const provider = createDaTokenProvider({
+      override: '', fetchImpl: profileFetch(['good']), getToken: async () => 'good',
+      clearToken: async () => { throw new Error('must not clear'); },
+    });
+    assert.equal(await provider({ log: () => {} }), 'good');
+  });
+
+  it('clears a rejected token and waits for a fresh browser sign-in before continuing', async () => {
+    const tokens = ['revoked', 'fresh'];
+    const steps = [];
+    const logs = [];
+    const provider = createDaTokenProvider({
+      override: '', fetchImpl: profileFetch(['fresh']),
+      getToken: async () => { steps.push('get'); return tokens.shift(); },
+      clearToken: async () => { steps.push('clear'); },
+    });
+    assert.equal(await provider({ log: (message) => logs.push(message) }), 'fresh');
+    assert.deepEqual(steps, ['get', 'clear', 'get']);
+    assert.match(logs[0], /no longer accepted.*Sign in again/);
+    assert.match(logs.at(-1), /accepted for user@example.com/);
+  });
+
+  it('fails when the fresh sign-in or an explicit DA_CONFIG_TOKEN is not accepted', async () => {
+    await assert.rejects(createDaTokenProvider({
+      override: '', fetchImpl: profileFetch([]), getToken: async () => 'bad', clearToken: async () => {},
+    })({ log: () => {} }), /still not accepted/);
+    await assert.rejects(createDaTokenProvider({
+      override: 'env', fetchImpl: profileFetch([]),
+      getToken: async () => { throw new Error('must not sign in'); },
+    })(), /DA_CONFIG_TOKEN is not accepted/);
   });
 });

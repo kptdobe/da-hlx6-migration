@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { applyDevVars } from './storage.js';
-import { getDaAuthToken } from './auth.js';
+import { createDaTokenProvider } from './auth.js';
 import { createSiteBackends, runCutover } from './cutover.js';
 import { createProgress } from './progress.js';
 
@@ -22,7 +22,7 @@ Options:
   -h, --help`;
 
 export async function cutoverCli(args, {
-  tokenProvider = () => getDaAuthToken(),
+  tokenProvider = createDaTokenProvider(),
   fetchImpl = fetch,
   progress = createProgress(),
 } = {}) {
@@ -47,7 +47,7 @@ export async function cutoverCli(args, {
     progress.log(`${execute ? 'EXECUTE' : 'DRY RUN; remote writes disabled'}; cutover target=${org}/${site}`);
     applyDevVars(await fs.readFile(values['env-file'], 'utf8'));
     const kv = createSiteBackends({ token: process.env.CLOUDFLARE_API_TOKEN, fetchImpl });
-    const token = await progress.run('Obtaining DA auth token (not logged)', tokenProvider);
+    const token = await progress.run('Obtaining DA auth token (not logged)', () => tokenProvider({ log: progress.log }));
     const state = await runCutover({
       org, site, token, kv, expectedContentBusId: values['content-bus-id'], execute, fetchImpl,
       run: progress.run, log: progress.log,
