@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import globals from 'globals';
 
 export default [
-  { ignores: ['.ref/**', 'analysis/**', 'node_modules/**'] },
+  { ignores: ['.ref/', 'analysis/', 'node_modules/', 'tmp/'] },
   js.configs.recommended,
   {
     languageOptions: {
