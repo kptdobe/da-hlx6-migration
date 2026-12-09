@@ -15,6 +15,7 @@ import { readOnlyClient, readOnlyFetch } from './production-dry-run.js';
 import { normalizeIgnoredFolders, selectMigrationEntries } from './migration-selection.js';
 import { createAwsAuth } from './aws-auth.js';
 import { createMigrationLog } from './migration-log.js';
+import { writeJsonFile } from './json-stream.js';
 import {
   createSiteBackends, effectiveContentBusId, runCutover,
 } from './cutover.js';
@@ -486,7 +487,7 @@ export async function migrateCli(args, {
     }
     report.finishedAt = new Date().toISOString();
     try {
-      await reportFile.writeFile(JSON.stringify(report, null, 2)).catch((error) => {
+      await writeJsonFile(reportFile, report).catch((error) => {
         progress.onProgress({ phase: 'Saving migration report', status: 'failed', error: error.message, stack: error.stack });
         throw error;
       });

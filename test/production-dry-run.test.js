@@ -114,7 +114,7 @@ it('preserves report-save failures in the activity log when the JSON report cann
   const failure = new Error('Report storage unavailable');
   context.mock.method(fs, 'open', async (...args) => {
     const file = await open(...args);
-    context.mock.method(file, 'writeFile', async () => { throw failure; });
+    context.mock.method(file, 'write', async () => { throw failure; });
     return file;
   });
   try {
