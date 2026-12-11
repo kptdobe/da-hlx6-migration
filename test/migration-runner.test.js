@@ -396,6 +396,23 @@ describe('runMigration', () => {
     assert.equal(client.writes.length, 0);
     assert.equal(result.objects, 1);
     assert.deepEqual(result.imageErrors, []);
+    assert.deepEqual(result.damImageUrls, []);
+  });
+
+  it('flags DAM and Dynamic Media image URLs in dry runs, including kept delivery URLs', async () => {
+    const dam = 'https://author.example.com/content/dam/site/hero.jpg';
+    const dm = 'https://delivery-p1-e2.adobeaemcloud.com/adobe/dynamicmedia/deliver/urn:aaid:aem:1/hero.jpg';
+    const page = {
+      ...object,
+      body: Buffer.from(`<main><img src="${dam}"><picture><source srcset="${dm} 2x"></picture>`
+        + '<img src="https://example.com/amsterdam.jpg"><img src="https://example.com/adam.png"></main>'),
+    };
+    const result = await runMigration({ objects: [page] }, { client: fakeClient(), scope });
+    assert.deepEqual(result.damImageUrls, [
+      { url: dam, sourceKeys: [page.key] },
+      { url: dm, sourceKeys: [page.key] },
+    ]);
+    assert.ok(!result.imageUrls.includes(dm));
   });
 
   it('writes only planned target keys and gzip-encodes text bodies', async () => {

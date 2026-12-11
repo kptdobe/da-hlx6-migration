@@ -458,6 +458,15 @@ export async function migrateCli(args, {
     report.reusedImageUrls = result.reusedImageUrls || [];
     report.imageMappings = result.imageMappings || [];
     report.imageErrors = result.imageErrors;
+    report.damImageUrls = result.damImageUrls || [];
+    if (report.damImageUrls.length) {
+      const description = 'Image URLs reference a DAM / Dynamic Media ("dam" or "dynamicmedia"); the project may use a DAM and the target handling of these images is not defined yet — review before migrating';
+      report.warnings.push({
+        id: 'dam-image-urls', severity: 'warning', description,
+        count: report.damImageUrls.length, items: report.damImageUrls,
+      });
+      progress.log(`Warning: ${report.damImageUrls.length} DAM/Dynamic Media image URL(s) found; see report damImageUrls`);
+    }
     report.urlRewrites = result.urlRewrites;
     report.statuses = [...result.statuses].map(([key, status]) => ({ key, status }));
     report.results = result.results;

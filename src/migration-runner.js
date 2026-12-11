@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import processQueue from '@adobe/helix-shared-process-queue';
 import { listAll, headObject, putObject } from './storage.js';
-import { collectExternalImageUrls, rewriteImageUrls } from './migration.js';
+import { collectExternalImageUrls, collectImageUrls, rewriteImageUrls } from './migration.js';
 import { uploadImage } from './media-upload.js';
 import { rewriteDaBody, rewriteDaUrls } from './da-urls.js';
 
@@ -103,6 +103,26 @@ export async function inspectDestination(client, scope, objects, {
  */
 export function activeObjects(objects, statuses) {
   return objects.filter((object) => !SKIPPED_STATUSES.has(statuses.get(object.key)));
+}
+
+// "dam" only as a delimited token (e.g. /content/dam/), so names like "amsterdam" don't match.
+const DAM_IMAGE_URL = /(?:^|[^a-z0-9])dam(?:[^a-z0-9]|$)|dynamicmedia/i;
+
+/**
+ * Lists image URLs that look like DAM / Dynamic Media assets, with the source keys referencing them.
+ * Scans all image URLs, including kept Dynamic Media delivery URLs that are never uploaded.
+ * @param {object[]} objects Plan objects.
+ * @returns {{url: string, sourceKeys: string[]}[]} Matching URLs.
+ */
+export function collectDamImageUrls(objects) {
+  const references = new Map();
+  objects.filter((object) => object.contentType === 'text/html').forEach((object) => {
+    collectImageUrls(object.body.toString('utf8')).filter((url) => DAM_IMAGE_URL.test(url)).forEach((url) => {
+      if (!references.has(url)) references.set(url, new Set());
+      references.get(url).add(object.sourceKey || object.key);
+    });
+  });
+  return [...references].map(([url, keys]) => ({ url, sourceKeys: [...keys] }));
 }
 
 function collectImageReferences(objects, scope, onProgress) {
@@ -251,6 +271,10 @@ export async function runMigration(plan, {
   if (keptObjects) {
     onProgress({ phase: 'Keeping existing target objects', completed: keptObjects, total: plan.objects.length });
   }
+  const damImageUrls = collectDamImageUrls(active);
+  if (damImageUrls.length) {
+    onProgress({ phase: 'DAM image URLs detected', count: damImageUrls.length, urls: damImageUrls.map(({ url }) => url) });
+  }
   if (!execute) {
     const imageUrls = [...collectImageReferences(active, scope, onProgress).keys()];
     onProgress({ phase: 'Collecting image upload candidates (dry run; no uploads)' });
@@ -259,6 +283,7 @@ export async function runMigration(plan, {
       dryRun: true,
       statuses,
       imageUrls,
+      damImageUrls,
       imageErrors: [],
       uploadedImageUrls: [],
       reusedImageUrls: [],
@@ -334,6 +359,7 @@ export async function runMigration(plan, {
     reusedImageUrls,
     imageMappings,
     imageErrors,
+    damImageUrls,
     urlRewrites: objects.flatMap((object) => object.urlRewrites),
     objects: active.length,
     keptObjects,

@@ -125,6 +125,8 @@ references, per-image reused/uploaded/failed outcomes (with the replacement
 `mediaUrl`/`relativeUrl`), errors and the final result. The JSON report's
 `imageMappings` lists every original image URL with its media URL and the source
 keys referencing it ([migration rules §8](docs/04-migration-rules.md#8-images-r9-upload-procedure)).
+Image URLs that look like DAM / Dynamic Media assets (`dam`, `dynamicmedia`) are
+reported as a `dam-image-urls` warning with their source keys in `damImageUrls`.
 Entry records retain source/target keys, counters and statuses where applicable.
 Credentials, request headers and raw source documents are not dumped.
 
