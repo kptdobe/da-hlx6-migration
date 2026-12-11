@@ -167,6 +167,15 @@ describe('runMigration', () => {
     assert.deepEqual(result.uploadedImageUrls, []);
     assert.deepEqual(uploaded, []);
     assert.deepEqual(result.imageErrors, []);
+    const relativeUrl = `./media_${mediaHash(body)}.jpg`;
+    assert.deepEqual(result.imageMappings.map(({ url: mapped, relativeUrl: target, status, sourceKeys }) => ({
+      url: mapped, target, status, sourceKeys,
+    })).sort((a, b) => a.url.localeCompare(b.url)), [
+      { url, target: relativeUrl, status: 'reused', sourceKeys: [doc.sourceKey || doc.key] },
+      { url: alias, target: relativeUrl, status: 'reused', sourceKeys: [version.sourceKey || version.key] },
+    ]);
+    assert.ok(events.some(({ phase, key, relativeUrl: logged }) => phase === 'Uploading images'
+      && key === url && logged === relativeUrl));
     const progress = events.findLast(({ phase }) => phase === 'Uploading images');
     assert.deepEqual([progress.completed, progress.total, progress.reused, progress.uploaded, progress.failed], [2, 2, 2, 0, 0]);
     assert.deepEqual(events.filter(({ phase, status }) => phase === 'Uploading images' && status === 'reused')
@@ -482,6 +491,15 @@ describe('runMigration', () => {
     assert.equal(result.imageErrors.length, 1);
     assert.equal(result.imageErrors[0].url, external);
     assert.match(result.imageErrors[0].error, /Image fetch failed \(403\)/);
+    assert.deepEqual(result.imageMappings, [{
+      url: sourceUrl,
+      mediaUrl: 'https://main--sample-content-hlx6-migrated--kptdobe.aem.page/media_abc.jpg',
+      relativeUrl: './media_abc.jpg',
+      status: 'uploaded',
+      contentType: 'image/jpeg',
+      bytes: 3,
+      sourceKeys: [object.sourceKey || object.key],
+    }]);
     const written = gunzipSync(client.writes[0].Body).toString();
     assert.ok(written.includes('src="./media_abc.jpg"'));
     assert.ok(written.includes(`src="${external}"`));

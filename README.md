@@ -121,7 +121,10 @@ Logs are written immediately as JSON Lines, independently of console/UI
 throttling. Each record has a UTC `timestamp`, increasing `sequence` and `type`.
 They include stage starts/completions/failures, listing and source-entry progress,
 excluded entries, each planned/prepared/written object, document-to-image
-references, per-image reused/uploaded/failed outcomes, errors and the final result.
+references, per-image reused/uploaded/failed outcomes (with the replacement
+`mediaUrl`/`relativeUrl`), errors and the final result. The JSON report's
+`imageMappings` lists every original image URL with its media URL and the source
+keys referencing it ([migration rules §8](docs/04-migration-rules.md#8-images-r9-upload-procedure)).
 Entry records retain source/target keys, counters and statuses where applicable.
 Credentials, request headers and raw source documents are not dumped.
 

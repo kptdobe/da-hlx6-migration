@@ -430,6 +430,7 @@ export async function migrateCli(args, {
     report.imageErrors = [];
     report.uploadedImageUrls = [];
     report.reusedImageUrls = [];
+    report.imageMappings = [];
     report.statuses = [];
     report.results = [];
     const result = await progress.run(execute ? 'Running migration' : 'Inspecting target and planning images', () => runMigration(plan, {
@@ -448,12 +449,14 @@ export async function migrateCli(args, {
       onImageError: (failure) => report.imageErrors.push(failure),
       onImageUploaded: (url) => report.uploadedImageUrls.push(url),
       onImageReused: (url) => report.reusedImageUrls.push(url),
+      onImageMapped: (mapping) => report.imageMappings.push(mapping),
     }));
     report.objects = result.objects;
     report.keptObjects = result.keptObjects;
     report.imageUrls = result.imageUrls;
     report.uploadedImageUrls = result.uploadedImageUrls || [];
     report.reusedImageUrls = result.reusedImageUrls || [];
+    report.imageMappings = result.imageMappings || [];
     report.imageErrors = result.imageErrors;
     report.urlRewrites = result.urlRewrites;
     report.statuses = [...result.statuses].map(([key, status]) => ({ key, status }));

@@ -123,7 +123,9 @@ function collectImageReferences(objects, scope, onProgress) {
   return references;
 }
 
-async function prepareImages(objects, { client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused }) {
+async function prepareImages(objects, {
+  client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused, onImageMapped,
+}) {
   const references = collectImageReferences(objects, scope, onProgress);
   const urls = [...references.keys()];
   if (urls.length && !mediaToken) {
@@ -140,17 +142,19 @@ async function prepareImages(objects, { client, scope, mediaToken, daSourceToken
   const imageErrors = [];
   const uploadedImageUrls = [];
   const reusedImageUrls = [];
+  const imageMappings = [];
   let completed = 0;
   const total = urls.length;
-  const progress = (key, status) => onProgress({
+  const progress = (key, status, extra) => onProgress({
     phase: 'Uploading images', completed, total,
     reused: reusedImageUrls.length, uploaded: uploadedImageUrls.length, failed: imageErrors.length,
-    ...(key && { key, status }),
+    ...(key && { key, status }), ...extra,
   });
   progress();
   const apiUrl = `https://api.aem.live/${scope.org}/sites/${scope.hlx6Site}/media/`;
   await processQueue([...urls], async (url) => {
     let status;
+    let mapping;
     progress(url, 'started');
     try {
       const parsed = new URL(url);
@@ -169,6 +173,12 @@ async function prepareImages(objects, { client, scope, mediaToken, daSourceToken
         uploadedImageUrls.push(url);
         onImageUploaded(url);
       }
+      mapping = {
+        url, mediaUrl: uploaded.uri, relativeUrl: uploaded.relativeUrl, status,
+        contentType: uploaded.contentType, bytes: uploaded.bytes, sourceKeys: [...references.get(url)],
+      };
+      imageMappings.push(mapping);
+      onImageMapped(mapping);
     } catch (error) {
       status = 'failed';
       const { value: targetUrl } = rewriteDaUrls(url, scope);
@@ -182,9 +192,9 @@ async function prepareImages(objects, { client, scope, mediaToken, daSourceToken
       onProgress({ phase: `Image upload failed; ${action}`, key: url, status: action, error: error.message });
     }
     completed += 1;
-    progress(url, status);
+    progress(url, status, mapping && { mediaUrl: mapping.mediaUrl, relativeUrl: mapping.relativeUrl });
   }, IMAGE_CONCURRENCY);
-  return { replacements, imageErrors, urls, uploadedImageUrls, reusedImageUrls };
+  return { replacements, imageErrors, urls, uploadedImageUrls, reusedImageUrls, imageMappings };
 }
 
 /**
@@ -231,6 +241,7 @@ export async function runMigration(plan, {
   onImageError = () => {},
   onImageUploaded = () => {},
   onImageReused = () => {},
+  onImageMapped = () => {},
 }) {
   const statuses = await inspectDestination(client, scope, plan.objects, {
     overwrite, keepExisting, requireEmpty: execute, onProgress,
@@ -251,6 +262,7 @@ export async function runMigration(plan, {
       imageErrors: [],
       uploadedImageUrls: [],
       reusedImageUrls: [],
+      imageMappings: [],
       objects: active.length,
       keptObjects,
       urlRewrites: plan.urlRewrites
@@ -261,8 +273,10 @@ export async function runMigration(plan, {
     };
   }
 
-  const { replacements, imageErrors, urls, uploadedImageUrls, reusedImageUrls } = await prepareImages(active, {
-    client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused,
+  const {
+    replacements, imageErrors, urls, uploadedImageUrls, reusedImageUrls, imageMappings,
+  } = await prepareImages(active, {
+    client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused, onImageMapped,
   });
   onProgress({ phase: 'Preparing target objects', completed: 0, total: active.length });
   const objects = active.map((object, index) => {
@@ -318,6 +332,7 @@ export async function runMigration(plan, {
     imageUrls: urls,
     uploadedImageUrls,
     reusedImageUrls,
+    imageMappings,
     imageErrors,
     urlRewrites: objects.flatMap((object) => object.urlRewrites),
     objects: active.length,
