@@ -25,6 +25,7 @@ export async function migrateProjectConfig({
   configToken,
   fetchImpl = fetch,
   onProgress = () => {},
+  transformRows,
 }) {
   const sourceUrl = `https://admin.da.live/config/${scope.daOrg || scope.org}/${scope.daSite}`;
   const targetUrl = `https://api.aem.live/${scope.org}/sites/${scope.hlx6Site}/config.json`;
@@ -32,33 +33,41 @@ export async function migrateProjectConfig({
   const sourceResponse = await fetchImpl(sourceUrl, {
     headers: daConfigToken ? { authorization: `Bearer ${daConfigToken}` } : {},
   });
-  if (sourceResponse.status === 404) return { status: 'absent', sourceUrl, targetUrl };
-  if (!sourceResponse.ok) {
+  if (sourceResponse.status === 404 && !transformRows) return { status: 'absent', sourceUrl, targetUrl };
+  if (!sourceResponse.ok && sourceResponse.status !== 404) {
     throw new Error(`DA config fetch failed (${sourceResponse.status}): ${sourceUrl}`);
   }
-  const sourceConfig = await sourceResponse.json();
+  const sourceConfig = sourceResponse.status === 404 ? {} : await sourceResponse.json();
   if (!sourceConfig || typeof sourceConfig !== 'object' || Array.isArray(sourceConfig)) {
     throw new Error(`Invalid DA project config: ${sourceUrl}`);
   }
-  const sourceRows = sheetRows(sourceConfig);
+  let sourceRows = sheetRows(sourceConfig);
   for (const [name, rows] of Object.entries(sourceRows)) {
     if (!Array.isArray(rows)) {
       throw new Error(`Invalid DA config sheet "${name}": expected a data array`);
     }
   }
+  const transformed = transformRows ? await transformRows(sourceRows) : undefined;
+  if (transformed) sourceRows = transformed.rows;
+  if (sourceResponse.status === 404 && !Object.keys(sourceRows).length) {
+    return { status: 'absent', sourceUrl, targetUrl, ...(transformed?.warnings.length && { warnings: transformed.warnings }) };
+  }
   const rewritten = rewriteDaBody({
     body: Buffer.from(JSON.stringify(sourceRows)), contentType: 'application/json', key: sourceUrl,
   }, scope);
   const daConfig = JSON.parse(rewritten.body.toString('utf8'));
+  const warnings = [
+    ...(rewritten.unsupported.length ? [{
+      id: 'unrewritten-da-config-urls', severity: 'warning',
+      description: 'Same-site DA admin config references without a URL-only API mapping were retained',
+      count: rewritten.unsupported.length, items: rewritten.unsupported,
+    }] : []),
+    ...(transformed?.warnings || []),
+  ];
   const details = {
     ...(rewritten.rewrites.length && { urlRewrites: rewritten.rewrites }),
-    ...(rewritten.unsupported.length && {
-      warnings: [{
-        id: 'unrewritten-da-config-urls', severity: 'warning',
-        description: 'Same-site DA admin config references without a URL-only API mapping were retained',
-        count: rewritten.unsupported.length, items: rewritten.unsupported,
-      }],
-    }),
+    ...(transformed?.editorPaths && { editorPaths: transformed.editorPaths }),
+    ...(warnings.length && { warnings }),
   };
   if (!configToken) throw new Error('An API token is required to migrate project config');
   const headers = { authorization: `Bearer ${configToken}` };

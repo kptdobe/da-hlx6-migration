@@ -229,12 +229,12 @@ async function prepareImages(objects, {
  * @param {string[]} externalPrefixes Site `externalImageUrlPrefixes`, kept unchanged.
  * @returns {object} Prepared body, byte length, source hash and applied URL rewrites.
  */
-function prepareObject(object, replacements, scope, externalPrefixes) {
+function prepareObject(object, replacements, scope, externalPrefixes, transformObject = (prepared) => prepared) {
   const imageBody = object.contentType === 'text/html'
     ? Buffer.from(rewriteImageUrls(object.body.toString('utf8'), replacements, scope.org, scope.hlx6Site, externalPrefixes))
     : object.body;
   const { body, rewrites } = rewriteDaBody({ ...object, body: imageBody }, scope);
-  return {
+  return transformObject({
     ...object,
     body,
     urlRewrites: rewrites.map((item) => ({ key: object.sourceKey || object.key, ...item })),
@@ -243,7 +243,7 @@ function prepareObject(object, replacements, scope, externalPrefixes) {
       'uncompressed-length': String(body.length),
       'da-source-sha256': sha256(object.body),
     },
-  };
+  });
 }
 
 function writeRank(kind) {
@@ -268,6 +268,7 @@ export async function runMigration(plan, {
   onImageReused = () => {},
   onImageMapped = () => {},
   externalImageUrlPrefixes = [],
+  transformObject,
 }) {
   const statuses = await inspectDestination(client, scope, plan.objects, {
     overwrite, keepExisting, requireEmpty: execute, onProgress,
@@ -315,7 +316,7 @@ export async function runMigration(plan, {
   });
   onProgress({ phase: 'Preparing target objects', completed: 0, total: active.length });
   const objects = active.map((object, index) => {
-    const prepared = prepareObject(object, replacements, scope, externalImageUrlPrefixes);
+    const prepared = prepareObject(object, replacements, scope, externalImageUrlPrefixes, transformObject);
     onProgress({
       phase: 'Preparing target objects', completed: index + 1, total: active.length,
       key: object.key, sourceKey: object.sourceKey, kind: object.kind, status: 'prepared', bytes: prepared.body.length,

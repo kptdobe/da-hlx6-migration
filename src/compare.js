@@ -134,21 +134,29 @@ export function compareDumps(da, hlx6) {
   const onlyDa = [];
   da.filter((e) => CURRENT_KINDS.includes(e.kind)).forEach((e) => {
     const hlx6Path = toHlx6Path(e.path);
-    const key = `${e.kind}:${hlx6Path}`;
-    const other = hlx6Current.get(key);
+    let key = `${e.kind}:${hlx6Path}`;
+    let other = hlx6Current.get(key);
+    // Structured content documents and schemas are converted from .html to .json.
+    const jsonPath = e.kind === 'doc' && hlx6Path.endsWith('.html') ? hlx6Path.replace(/\.html$/, '.json') : undefined;
+    if (!other && jsonPath && hlx6Current.has(`sheet:${jsonPath}`)) {
+      key = `sheet:${jsonPath}`;
+      other = hlx6Current.get(key);
+    }
     if (!other) {
       onlyDa.push({ kind: e.kind, path: e.path, expectedHlx6Path: hlx6Path });
       return;
     }
     hlx6Current.delete(key);
+    const converted = key.startsWith('sheet:') && e.kind === 'doc';
     matched.push({
       kind: e.kind,
       daPath: e.path,
       hlx6Path: other.path,
-      renamed: hlx6Path !== e.path,
+      renamed: other.path !== e.path,
+      ...(converted && { convertedToJson: true }),
       contentType: { da: e.contentType, hlx6: other.contentType },
       size: { da: e.size, hlx6: other.size, hlx6Uncompressed: Number(other.metadata?.['uncompressed-length']) || undefined },
-      body: e.kind === 'folder' ? { compared: false } : compareBodies(e.kind, e.body, other.body),
+      body: e.kind === 'folder' || converted ? { compared: false } : compareBodies(e.kind, e.body, other.body),
     });
   });
   const onlyHlx6 = [...hlx6Current.values()].map((e) => ({ kind: e.kind, path: e.path }));

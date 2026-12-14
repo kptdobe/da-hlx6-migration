@@ -379,6 +379,45 @@ existing `./media_...` rewrite. Images are fetched using original URLs before
 general DA URL rewriting. Progress and reports retain completed write
 and image counts if a later operation fails.
 
+### Structured content
+
+Structured Content (SC) schemas and documents are stored as HTML on DA and as JSON on HLX6.
+SC is rare, so the conversion is gated: after the plan is built, a byte check looks for
+`/.da/forms/schemas/*.html` or HTML bodies containing both `da-form` and `x-schema-name`.
+Only then is the SC module (and the SC SDK) loaded; other sites run unchanged. Inventory-only
+dry runs do not read bodies and do not check SC; use `--full-validation`.
+
+The converters come from [kozmaadrian/migrate-sc-to-helix6](https://github.com/kozmaadrian/migrate-sc-to-helix6)
+(rules S1–S6 and D1–D6 of the SC migration wiki page), built on `@adobe/da-sc-sdk`:
+
+| DA source | HLX6 target |
+|---|---|
+| `/.da/forms/schemas/{name}.html` | `/.da/forms/schemas/{name}.json`, wrapped as a document schema `{ metadata, data }` |
+| `{path}.html` with a `da-form` block and an `x-schema-name` row | `{path}.json`, `{ metadata: { schemaName, ... }, data }` |
+| SC trash items and version snapshots | Converted to JSON as well; on failure kept as HTML with an `sc-conversion-skipped` warning |
+
+- The `.html` of an SC document is never written to HLX6, so no cleanup is needed. Plans keep
+  the original HTML body, so ownership checks on reruns are unchanged. Conversion runs last at
+  transfer time, after image uploads and DA URL rewrites, so `<img>` sources become media bus
+  paths (`./media_…`) in the JSON.
+- A schema that cannot be wrapped, a document the SDK cannot convert, or a converted key that
+  collides with another source object (e.g. `x.html` and `x.json`) is a blocker. The report
+  lists them under `structuredContent.failures`.
+- Documents are validated against their converted schema. Validation errors
+  (`sc-validation-errors`), unknown schemas (`sc-schema-not-found`), schema issues
+  (`sc-schema-issues`) and image URLs that stay absolute (`sc-non-media-bus-images`) are warnings.
+- Generated audit activities, trash `doc-path`, version `doc-path-hint` and same-site DA URLs that
+  point to a converted document use the `.json` path.
+- HLX6 DA reads `editor.path` rules only from the site config. For SC sites, org-level rules
+  (`https://admin.da.live/config/{org}`) covering the source site are copied into the migrated
+  site config, and rule prefixes move to the target org/site (`projectConfig.editorPaths`).
+  SC folders without a form editor rule are reported as `sc-editor-path-missing`.
+- `bin/compare.js` matches a DA `.html` SC document with its HLX6 `.json` (`convertedToJson`);
+  bodies are not compared.
+
+Customers must still preview/publish the `.json` documents and switch clients from the SC
+delivery worker to the EDS `.json` URLs.
+
 ### Audit history
 
 DA's active `.da-versions/{id}/audit.txt` and archived `audit-*.txt` files

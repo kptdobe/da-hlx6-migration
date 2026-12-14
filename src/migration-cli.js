@@ -5,7 +5,7 @@ import { BACKENDS, applyDevVars, createClient, createMigrationClient, getObject,
 import { scanSite, readDump, writeDump } from './dump.js';
 import { classifyDa, classifyHlx6 } from './classify.js';
 import { preflight } from './preflight.js';
-import { buildMigrationPlan, externalImageUrlPrefixes } from './migration.js';
+import { buildMigrationPlan, externalImageUrlPrefixes, hasStructuredContent } from './migration.js';
 import { runMigration } from './migration-runner.js';
 import { migrateProjectConfig } from './project-config.js';
 import { createScope } from './scope.js';
@@ -437,6 +437,22 @@ export async function migrateCli(args, {
     report.preflight = await progress.run('Checking source preflight', () => preflight(entries));
     if (!report.preflight.ok) throw new Error('Source preflight has blocking checks; see report');
     const plan = await progress.run('Building migration plan', () => buildMigrationPlan(entries, scope, { onProgress: progress.onProgress }));
+    let structuredContent;
+    if (hasStructuredContent(plan.objects)) {
+      const sc = await import('./structured-content.js');
+      structuredContent = await progress.run('Converting structured content', () => sc.applyStructuredContent(plan, scope));
+      report.structuredContent = structuredContent.summary;
+      report.warnings.push(...structuredContent.warnings);
+      progress.log(`Structured content: ${structuredContent.summary.schemas} schemas; ${structuredContent.summary.documents} documents; ${structuredContent.summary.trash} trash; ${structuredContent.summary.versions} versions; ${structuredContent.failures.length} failed`);
+      for (const { key, error } of structuredContent.failures) progress.log(`FAILED sc-conversion: ${key}: ${error}`);
+      if (structuredContent.failures.length) {
+        throw new Error(`Structured content conversion failed for ${structuredContent.failures.length} object(s); see report structuredContent.failures`);
+      }
+      structuredContent.transformRows = sc.editorPathTransform({
+        scope, documentFolders: structuredContent.documentFolders, daConfigToken: apiToken,
+        fetchImpl: execute ? fetchImpl : readOnlyFetch(fetchImpl),
+      });
+    }
     report.excluded.push(...plan.excluded);
     report.warnings.push(...plan.warnings);
     report.urlRewrites = plan.urlRewrites;
@@ -451,6 +467,7 @@ export async function migrateCli(args, {
     const configOptions = {
       scope, daConfigToken: apiToken, configToken: apiToken, onProgress: progress.onProgress,
       fetchImpl: execute ? fetchImpl : readOnlyFetch(fetchImpl),
+      transformRows: structuredContent?.transformRows,
     };
     report.projectConfig = await progress.run('Checking project config conflicts', () => migrateProjectConfig(configOptions));
     report.warnings.push(...(report.projectConfig.warnings || []));
@@ -478,6 +495,7 @@ export async function migrateCli(args, {
       onImageReused: (url) => report.reusedImageUrls.push(url),
       onImageMapped: (mapping) => report.imageMappings.push(mapping),
       externalImageUrlPrefixes: report.externalImageUrlPrefixes,
+      transformObject: structuredContent?.transformObject,
     }));
     report.objects = result.objects;
     report.keptObjects = result.keptObjects;

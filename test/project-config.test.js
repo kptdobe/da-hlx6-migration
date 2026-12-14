@@ -221,3 +221,18 @@ describe('migrateProjectConfig', () => {
     }), /DA config fetch failed \(403\)/);
   });
 });
+it('plans site config rows added by a transform when the DA site config is absent', async () => {
+  const added = { data: [{ key: 'editor.path', value: '/kptdobe/sample-content-hlx6/books=https://da.live/form#' }] };
+  const result = await migrateProjectConfig({
+    scope,
+    configToken: 'test-token',
+    transformRows: async (rows) => {
+      assert.deepEqual(rows, {});
+      return { rows: added, warnings: [], editorPaths: { retargeted: [], fromOrg: [] } };
+    },
+    fetchImpl: async (url) => (url === daUrl
+      ? { ok: false, status: 404 } : { ok: true, json: async () => ({}) }),
+  });
+  assert.equal(result.status, 'planned');
+  assert.deepEqual(result.editorPaths, { retargeted: [], fromOrg: [] });
+});

@@ -349,6 +349,20 @@ export function buildMigrationPlan(entries, scope, { onProgress = () => {} } = {
   };
 }
 
+const SC_SCHEMA_KEY = /\/\.da\/forms\/schemas\/[^/]+\.html$/;
+const DA_FORM = Buffer.from('da-form');
+const SCHEMA_NAME = Buffer.from('x-schema-name');
+
+/**
+ * Cheap Structured Content gate: byte checks only, so sites without SC never load the SC module.
+ * @param {object[]} objects Plan objects.
+ * @returns {boolean} True when the plan has an SC schema or a body that may be an SC document.
+ */
+export function hasStructuredContent(objects) {
+  return objects.some((object) => object.contentType === 'text/html' && (SC_SCHEMA_KEY.test(object.key)
+    || (object.body?.includes(DA_FORM) && object.body.includes(SCHEMA_NAME))));
+}
+
 function parseSrcset(value) {
   const candidates = [];
   let position = 0;

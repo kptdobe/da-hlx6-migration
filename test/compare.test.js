@@ -136,4 +136,10 @@ describe('compareDumps', () => {
     assert.deepEqual(report.metadata.hlx6.doc.contentEncodings, ['gzip', 'none']);
     assert.ok(report.metadata.da.doc.examples.some((e) => e.users === '[{"email":"<email>"}]'));
   });
+  it('matches a structured content .html document with its converted .json', () => {
+    const sc = compareDumps([da('/books/dune.html', { body: '<main>sc</main>' })], [hx('/books/dune.json', { body: '{}' })]);
+    assert.deepEqual(sc.current.matched.map((m) => [m.daPath, m.hlx6Path, m.convertedToJson, m.body.compared]),
+      [['/books/dune.html', '/books/dune.json', true, false]]);
+    assert.deepEqual([sc.current.onlyDa, sc.current.onlyHlx6], [[], []]);
+  });
 });

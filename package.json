@@ -19,6 +19,7 @@
     "@aws-sdk/credential-providers": "3.1144.0",
     "@smithy/node-http-handler": "4.12.1",
     "da-auth-helper": "git+https://github.com/adobe-rnd/da-auth-helper.git#1333f443d925a0240909424224aafd75c260e9d2",
+    "migrate-sc-to-helix6": "git+https://github.com/kptdobe/migrate-sc-to-helix6.git#9a88138ec84cdf3f9d3559eb93bb462dccf0431c",
     "parse5": "8.0.1"
   },
   "devDependencies": {
