@@ -274,6 +274,12 @@ node bin/migrate.js --keep-existing --refresh-source -x <source-org/source-site>
 
 Reports include `keepExisting`, `keptObjects` and per-key statuses.
 
+Without any option, a new HLX6 site is not empty: site creation leaves audit logs
+(`.versions/{doc-id}/audit/*.jsonl`) of its own documents. Unplanned target audit
+logs whose document ID is not part of the plan are ignored, left unchanged and
+reported as an `ignored-target-audit-logs` warning. Any other unplanned target
+object (content, versions, audit logs of planned documents) still blocks.
+
 ### Ignoring folders
 
 Use repeatable `--ignore-folder` options in inventory, full validation or execution:

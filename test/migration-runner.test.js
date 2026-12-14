@@ -82,6 +82,21 @@ describe('inspectDestination', () => {
     const client = fakeClient([object.key], { [object.key]: { 'da-id': 'other' } });
     await assert.rejects(inspectDestination(client, scope, [object]), /not an identical migration object/);
   });
+  it('ignores audit logs of unplanned documents left by site creation, but not other history', async () => {
+    const seed = 'kptdobe/sample-content-hlx6-migrated/.versions/01M9THKRNCVDB8Y7MWGZCB93V9/audit/audit.jsonl';
+    const client = fakeClient([seed]);
+    const result = await runMigration({ objects: [object] }, {
+      client,
+      scope: { ...scope, write: [{ bucket: 'helix-source-bus', prefix: 'kptdobe/sample-content-hlx6-migrated/' }] },
+      execute: true,
+    });
+    assert.deepEqual(result.ignoredTargetObjects, [seed]);
+    assert.deepEqual(client.writes.map(({ Key }) => Key), [object.key]);
+    const ownAudit = 'kptdobe/sample-content-hlx6-migrated/.versions/doc-ulid/audit/audit.jsonl';
+    await assert.rejects(inspectDestination(fakeClient([ownAudit]), scope, [object]), /unplanned objects/);
+    const version = 'kptdobe/sample-content-hlx6-migrated/.versions/01M9THKRNCVDB8Y7MWGZCB93V9/01M9THKRNCVDB8Y7MWGZCB93V0';
+    await assert.rejects(inspectDestination(fakeClient([version]), scope, [object]), /unplanned objects/);
+  });
 });
 
 describe('keepExisting', () => {

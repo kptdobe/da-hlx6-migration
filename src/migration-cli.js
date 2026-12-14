@@ -499,6 +499,14 @@ export async function migrateCli(args, {
     }));
     report.objects = result.objects;
     report.keptObjects = result.keptObjects;
+    if (result.ignoredTargetObjects?.length) {
+      report.warnings.push({
+        id: 'ignored-target-audit-logs', severity: 'warning',
+        description: 'Target audit logs of documents not in the migration (e.g. created with the site) were left unchanged',
+        count: result.ignoredTargetObjects.length, items: result.ignoredTargetObjects,
+      });
+      progress.log(`Ignored ${result.ignoredTargetObjects.length} unplanned target audit log(s) of unknown documents; see report warnings`);
+    }
     report.imageUrls = result.imageUrls;
     report.uploadedImageUrls = result.uploadedImageUrls || [];
     report.reusedImageUrls = result.reusedImageUrls || [];

@@ -5,6 +5,7 @@ import { listAll, headObject, putObject } from './storage.js';
 import { collectExternalImageUrls, collectImageUrls, rewriteImageUrls } from './migration.js';
 import { uploadImage } from './media-upload.js';
 import { rewriteDaBody, rewriteDaUrls } from './da-urls.js';
+import { classifyHlx6 } from './classify.js';
 
 const SOURCE_BUCKET = 'helix-source-bus';
 const IMAGE_CONCURRENCY = 4;
@@ -35,15 +36,25 @@ function objectDocId(object) {
 }
 
 export async function inspectDestination(client, scope, objects, {
-  overwrite = false, keepExisting = false, requireEmpty = false, onProgress = () => {},
+  overwrite = false, keepExisting = false, requireEmpty = false, onProgress = () => {}, onIgnored = () => {},
 } = {}) {
   if (overwrite && keepExisting) throw new Error('--overwrite and --keep-existing cannot be combined');
   const prefix = `${scope.org}/${scope.hlx6Site}/`;
-  const existing = await listAll(client, SOURCE_BUCKET, prefix, { onProgress });
+  const listed = await listAll(client, SOURCE_BUCKET, prefix, { onProgress });
+  const planKeys = new Set(objects.map((object) => object.key));
+  const planDocIds = new Set(objects.map(objectDocId).filter(Boolean));
+  // HLX6 site creation leaves audit logs of its own documents; they cannot collide with planned keys.
+  const ignored = listed.filter(({ key }) => {
+    if (planKeys.has(key)) return false;
+    const target = classifyHlx6(`/${key.slice(prefix.length)}`);
+    return target.kind === 'audit' && !planDocIds.has(target.docId);
+  });
+  if (ignored.length) onIgnored(ignored.map(({ key }) => key));
+  const ignoredKeys = new Set(ignored.map(({ key }) => key));
+  const existing = listed.filter(({ key }) => !ignoredKeys.has(key));
   if (requireEmpty && existing.length && !overwrite && !keepExisting) {
     throw new Error(`HLX6 target contains objects under ${SOURCE_BUCKET}/${prefix}; execution requires --overwrite or --keep-existing`);
   }
-  const planKeys = new Set(objects.map((object) => object.key));
   const unexpected = existing.filter((object) => !planKeys.has(object.key));
   if (unexpected.length && !keepExisting) {
     throw new Error(`Destination contains unplanned objects; refusing to write: ${unexpected.map((object) => object.key).join(', ')}`);
@@ -270,8 +281,10 @@ export async function runMigration(plan, {
   externalImageUrlPrefixes = [],
   transformObject,
 }) {
+  let ignoredTargetObjects = [];
   const statuses = await inspectDestination(client, scope, plan.objects, {
     overwrite, keepExisting, requireEmpty: execute, onProgress,
+    onIgnored: (keys) => { ignoredTargetObjects = keys; },
   });
   const active = activeObjects(plan.objects, statuses);
   const keptObjects = plan.objects.length - active.length;
@@ -300,6 +313,7 @@ export async function runMigration(plan, {
       imageMappings: [],
       objects: active.length,
       keptObjects,
+      ignoredTargetObjects,
       urlRewrites: plan.urlRewrites
         ? plan.urlRewrites.filter(({ key }) => activeSourceKeys.has(key))
         : active.flatMap((object) => (
@@ -374,6 +388,7 @@ export async function runMigration(plan, {
     urlRewrites: objects.flatMap((object) => object.urlRewrites),
     objects: active.length,
     keptObjects,
+    ignoredTargetObjects,
     results,
   };
 }
