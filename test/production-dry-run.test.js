@@ -90,6 +90,58 @@ it('logs skipped audit records and persists their original lines in the private 
   }
 });
 
+it('keeps images matching the effective externalImageUrlPrefixes and warns in full-validation dry runs', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'migration-external-images-'));
+  const dump = path.join(directory, 'dump');
+  const envFile = path.join(directory, 'env');
+  const external = 'https://dam.example.com/is/image/hero.jpg';
+  const other = 'https://cdn.example.com/other.jpg';
+  try {
+    await fs.writeFile(envFile, '');
+    await scanSite({
+      client: fakeClient({
+        'source-org/source-site/index.html': {
+          body: `<main><img src="${external}"><img src="${other}"></main>`, metadata: { id: 'id' },
+        },
+      }),
+      backend: 'da', bucket: 'aem-content', org: 'source-org', site: 'source-site', outDir: dump,
+    });
+    const hlx = fakeClient({
+      'orgs/source-org/sites/source-site.json': { body: JSON.stringify({ content: {}, extends: { profile: 'shared' } }) },
+      // The profile value wins over the org config.
+      'orgs/source-org/profiles/shared.json': {
+        body: JSON.stringify({ features: { html2md: { externalImageUrlPrefixes: 'https://dam.example.com/' } } }),
+      },
+      'orgs/source-org/config.json': {
+        body: JSON.stringify({ features: { html2md: { externalImageUrlPrefixes: ['https://org.example.com/'] } } }),
+      },
+      'orgs/target-org/sites/target-site.json': { body: '{"content":{}}' },
+    });
+    const report = await migrateCli([
+      'source-org/source-site', 'target-org/target-site', '--full-validation',
+      '--source-dump', dump, '-e', envFile, '-o', path.join(directory, 'report.json'),
+    ], {
+      createReadClient: () => hlx,
+      createWriteClient: () => { throw new Error('Dry run must not create a writer'); },
+      tokenProvider: () => 'test-token',
+      fetchImpl: async () => ({ status: 404 }),
+      progress: {
+        summary() {}, log() {}, onProgress() {}, close() {}, async run(label, operation) { return operation(); },
+      },
+    });
+    assert.deepEqual(report.blockers, []);
+    assert.deepEqual(report.externalImageUrlPrefixes, ['https://dam.example.com/']);
+    assert.deepEqual(report.imageUrls, [other]);
+    assert.deepEqual(report.externalPrefixImageUrls, [{
+      url: external, prefix: 'https://dam.example.com/', sourceKeys: ['source-org/source-site/index.html'],
+    }]);
+    const warning = report.warnings.find(({ id }) => id === 'external-image-url-prefixes');
+    assert.deepEqual([warning.count, warning.prefixes], [1, ['https://dam.example.com/']]);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 it('fails before remote access when activity logging fails and still saves the blocker report', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'migration-log-failure-'));
   const out = path.join(directory, 'report.json');
@@ -412,8 +464,9 @@ it('executes cross-org migrations with resolved bus IDs and target-only writes',
         assert.equal(scope.daContentBusId, 'a'.repeat(59));
         assert.equal(scope.hlx6ContentBusId, 'b'.repeat(59));
         assert.deepEqual(scope.write, [{ bucket: 'helix-source-bus', prefix: 'target-org/target-site/' }]);
-        assert.deepEqual(configs.calls.slice(0, 2), ['GetObjectCommand', 'GetObjectCommand']);
-        assert.ok(configs.calls.slice(2).every((name) => name === 'ListObjectsV2Command'));
+        // Site, profile and org configs for both target and source.
+        assert.deepEqual(configs.calls.slice(0, 6), Array(6).fill('GetObjectCommand'));
+        assert.ok(configs.calls.slice(6).every((name) => name === 'ListObjectsV2Command'));
         return {
           async send(command) {
             assert.equal(command.input.Bucket, 'helix-source-bus');

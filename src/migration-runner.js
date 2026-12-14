@@ -115,9 +115,25 @@ const DAM_IMAGE_URL = /(?:^|[^a-z0-9])dam(?:[^a-z0-9]|$)|dynamicmedia/i;
  * @returns {{url: string, sourceKeys: string[]}[]} Matching URLs.
  */
 export function collectDamImageUrls(objects) {
+  return collectMatchingImageUrls(objects, (url) => DAM_IMAGE_URL.test(url));
+}
+
+/**
+ * Lists image URLs kept unchanged because they match the site's `externalImageUrlPrefixes`.
+ * @param {object[]} objects Plan objects.
+ * @param {string[]} prefixes Configured prefixes.
+ * @returns {{url: string, prefix: string, sourceKeys: string[]}[]} Matching URLs.
+ */
+export function collectExternalPrefixImageUrls(objects, prefixes) {
+  if (!prefixes.length) return [];
+  return collectMatchingImageUrls(objects, (url) => prefixes.some((prefix) => url.startsWith(prefix)))
+    .map(({ url, sourceKeys }) => ({ url, prefix: prefixes.find((prefix) => url.startsWith(prefix)), sourceKeys }));
+}
+
+function collectMatchingImageUrls(objects, matches) {
   const references = new Map();
   objects.filter((object) => object.contentType === 'text/html').forEach((object) => {
-    collectImageUrls(object.body.toString('utf8')).filter((url) => DAM_IMAGE_URL.test(url)).forEach((url) => {
+    collectImageUrls(object.body.toString('utf8')).filter(matches).forEach((url) => {
       if (!references.has(url)) references.set(url, new Set());
       references.get(url).add(object.sourceKey || object.key);
     });
@@ -125,12 +141,12 @@ export function collectDamImageUrls(objects) {
   return [...references].map(([url, keys]) => ({ url, sourceKeys: [...keys] }));
 }
 
-function collectImageReferences(objects, scope, onProgress) {
+function collectImageReferences(objects, scope, onProgress, externalPrefixes) {
   const references = new Map();
   const htmlObjects = objects.filter((object) => object.contentType === 'text/html');
   onProgress({ phase: 'Collecting image references', completed: 0, total: htmlObjects.length });
   htmlObjects.forEach((object, index) => {
-    const imageUrls = collectExternalImageUrls(object.body.toString('utf8'), scope.org, scope.hlx6Site);
+    const imageUrls = collectExternalImageUrls(object.body.toString('utf8'), scope.org, scope.hlx6Site, externalPrefixes);
     imageUrls.forEach((url) => {
       if (!references.has(url)) references.set(url, new Set());
       references.get(url).add(object.sourceKey || object.key);
@@ -145,8 +161,9 @@ function collectImageReferences(objects, scope, onProgress) {
 
 async function prepareImages(objects, {
   client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused, onImageMapped,
+  externalPrefixes,
 }) {
-  const references = collectImageReferences(objects, scope, onProgress);
+  const references = collectImageReferences(objects, scope, onProgress, externalPrefixes);
   const urls = [...references.keys()];
   if (urls.length && !mediaToken) {
     throw new Error(`Images require an API token (${urls.length} distinct URL(s))`);
@@ -222,11 +239,12 @@ async function prepareImages(objects, {
  * @param {object} object Planned source object.
  * @param {Map<string,string>} replacements Successful image URL replacements.
  * @param {object} scope Migration scope.
+ * @param {string[]} externalPrefixes Site `externalImageUrlPrefixes`, kept unchanged.
  * @returns {object} Prepared body, byte length, source hash and applied URL rewrites.
  */
-function prepareObject(object, replacements, scope) {
+function prepareObject(object, replacements, scope, externalPrefixes) {
   const imageBody = object.contentType === 'text/html'
-    ? Buffer.from(rewriteImageUrls(object.body.toString('utf8'), replacements, scope.org, scope.hlx6Site))
+    ? Buffer.from(rewriteImageUrls(object.body.toString('utf8'), replacements, scope.org, scope.hlx6Site, externalPrefixes))
     : object.body;
   const { body, rewrites } = rewriteDaBody({ ...object, body: imageBody }, scope);
   return {
@@ -262,6 +280,7 @@ export async function runMigration(plan, {
   onImageUploaded = () => {},
   onImageReused = () => {},
   onImageMapped = () => {},
+  externalImageUrlPrefixes = [],
 }) {
   const statuses = await inspectDestination(client, scope, plan.objects, {
     overwrite, keepExisting, requireEmpty: execute, onProgress,
@@ -275,8 +294,15 @@ export async function runMigration(plan, {
   if (damImageUrls.length) {
     onProgress({ phase: 'DAM image URLs detected', count: damImageUrls.length, urls: damImageUrls.map(({ url }) => url) });
   }
+  const externalPrefixImageUrls = collectExternalPrefixImageUrls(active, externalImageUrlPrefixes);
+  if (externalPrefixImageUrls.length) {
+    onProgress({
+      phase: 'Keeping images matching externalImageUrlPrefixes', count: externalPrefixImageUrls.length,
+      urls: externalPrefixImageUrls.map(({ url }) => url),
+    });
+  }
   if (!execute) {
-    const imageUrls = [...collectImageReferences(active, scope, onProgress).keys()];
+    const imageUrls = [...collectImageReferences(active, scope, onProgress, externalImageUrlPrefixes).keys()];
     onProgress({ phase: 'Collecting image upload candidates (dry run; no uploads)' });
     const activeSourceKeys = new Set(active.map((object) => object.sourceKey || object.key));
     return {
@@ -284,6 +310,7 @@ export async function runMigration(plan, {
       statuses,
       imageUrls,
       damImageUrls,
+      externalPrefixImageUrls,
       imageErrors: [],
       uploadedImageUrls: [],
       reusedImageUrls: [],
@@ -302,10 +329,11 @@ export async function runMigration(plan, {
     replacements, imageErrors, urls, uploadedImageUrls, reusedImageUrls, imageMappings,
   } = await prepareImages(active, {
     client, scope, mediaToken, daSourceToken, fetchImpl, onProgress, onImageError, onImageUploaded, onImageReused, onImageMapped,
+    externalPrefixes: externalImageUrlPrefixes,
   });
   onProgress({ phase: 'Preparing target objects', completed: 0, total: active.length });
   const objects = active.map((object, index) => {
-    const prepared = prepareObject(object, replacements, scope);
+    const prepared = prepareObject(object, replacements, scope, externalImageUrlPrefixes);
     onProgress({
       phase: 'Preparing target objects', completed: index + 1, total: active.length,
       key: object.key, sourceKey: object.sourceKey, kind: object.kind, status: 'prepared', bytes: prepared.body.length,
@@ -360,6 +388,7 @@ export async function runMigration(plan, {
     imageMappings,
     imageErrors,
     damImageUrls,
+    externalPrefixImageUrls,
     urlRewrites: objects.flatMap((object) => object.urlRewrites),
     objects: active.length,
     keptObjects,

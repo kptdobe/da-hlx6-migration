@@ -127,6 +127,9 @@ references, per-image reused/uploaded/failed outcomes (with the replacement
 keys referencing it ([migration rules §8](docs/04-migration-rules.md#8-images-r9-upload-procedure)).
 Image URLs that look like DAM / Dynamic Media assets (`dam`, `dynamicmedia`) are
 reported as a `dam-image-urls` warning with their source keys in `damImageUrls`.
+Images matching the site config's `features.html2md.externalImageUrlPrefixes`
+are kept unchanged (as DA preview does), listed in `externalPrefixImageUrls` and
+reported as an `external-image-url-prefixes` warning, since HLX6 ignores that setting.
 Entry records retain source/target keys, counters and statuses where applicable.
 Credentials, request headers and raw source documents are not dumped.
 

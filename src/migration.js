@@ -369,8 +369,9 @@ function parseSrcset(value) {
   return candidates;
 }
 
-function shouldKeepImageUrl(url, org, site) {
+function shouldKeepImageUrl(url, org, site, externalPrefixes = []) {
   return url.startsWith('./media_')
+    || externalPrefixes.some((prefix) => url.startsWith(prefix))
     || Boolean(org && site && (url.startsWith(`https://main--${site}--${org}.aem.page/`)
       || url.startsWith(`https://main--${site}--${org}.aem.live/`)))
     || /^https:\/\/[^/]+\/adobe\/dynamicmedia\/deliver\//.test(url);
@@ -396,13 +397,25 @@ export function collectImageUrls(html) {
   return [...urls];
 }
 
-export function collectExternalImageUrls(html, org, site) {
-  return collectImageUrls(html).filter((url) => !shouldKeepImageUrl(url, org, site));
+/**
+ * Effective `features.html2md.externalImageUrlPrefixes` (string or array), following the
+ * config service precedence: first config defining it wins (site, then profile, then org).
+ * @param {...object} configs Site, profile and org configs (missing ones may be null).
+ * @returns {string[]} Non-empty prefixes.
+ */
+export function externalImageUrlPrefixes(...configs) {
+  const value = configs.map((config) => config?.features?.html2md?.externalImageUrlPrefixes)
+    .find((prefixes) => prefixes !== undefined);
+  return (Array.isArray(value) ? value : [value]).filter((prefix) => typeof prefix === 'string' && prefix);
 }
 
-export function rewriteImageUrls(html, replacements, org, site) {
+export function collectExternalImageUrls(html, org, site, externalPrefixes) {
+  return collectImageUrls(html).filter((url) => !shouldKeepImageUrl(url, org, site, externalPrefixes));
+}
+
+export function rewriteImageUrls(html, replacements, org, site, externalPrefixes) {
   if (!replacements.size) return html;
-  const rewrittenUrl = (url) => (shouldKeepImageUrl(url, org, site) ? url : replacements.get(url) || url);
+  const rewrittenUrl = (url) => (shouldKeepImageUrl(url, org, site, externalPrefixes) ? url : replacements.get(url) || url);
   const document = parse(html);
   visitElements(document, (node) => {
     if (!['img', 'source'].includes(node.tagName)) return;

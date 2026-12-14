@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildMigrationPlan, collectImageUrls, collectExternalImageUrls, firstEmail, parseAudit, rewriteImageUrls,
+  buildMigrationPlan, collectImageUrls, collectExternalImageUrls, externalImageUrlPrefixes, firstEmail, parseAudit, rewriteImageUrls,
 } from '../src/migration.js';
 import { classifyDa } from '../src/classify.js';
 import { rewriteDaUrls, rewriteDaBody } from '../src/da-urls.js';
@@ -536,6 +536,22 @@ describe('image URL handling', () => {
     assert.match(result, /srcset="\.\/media_a\.jpg 1x, https:\/\/main--sample--kptdobe\.aem\.page\/media_b\.jpg 2x"/);
     assert.match(result, /src="\.\/media_existing\.png"/);
     assert.match(result, /src="\.\/media_external\.jpg"/);
+  });
+  it('keeps images matching the site externalImageUrlPrefixes even when a replacement exists', () => {
+    const prefixes = ['https://images.example/'];
+    assert.deepEqual(collectExternalImageUrls(html, 'kptdobe', 'sample', prefixes),
+      ['https://content.da.live/kptdobe/sample/images/a.jpg']);
+    const result = rewriteImageUrls(html, new Map([
+      ['https://images.example/external.jpg', './media_external.jpg'],
+    ]), 'kptdobe', 'sample', prefixes);
+    assert.match(result, /src="https:\/\/images\.example\/external\.jpg"/);
+  });
+  it('resolves externalImageUrlPrefixes with site, profile, then org precedence', () => {
+    const config = (value) => ({ features: { html2md: { externalImageUrlPrefixes: value } } });
+    assert.deepEqual(externalImageUrlPrefixes(config('https://a/'), config(['https://b/'])), ['https://a/']);
+    assert.deepEqual(externalImageUrlPrefixes({}, null, config(['https://c/', ''])), ['https://c/']);
+    assert.deepEqual(externalImageUrlPrefixes(config([]), config(['https://b/'])), []);
+    assert.deepEqual(externalImageUrlPrefixes({}, null, null), []);
   });
 
   it('keeps source-site media delivery URLs unchanged until uploaded', () => {

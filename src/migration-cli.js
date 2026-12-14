@@ -5,7 +5,7 @@ import { BACKENDS, applyDevVars, createClient, createMigrationClient, getObject,
 import { scanSite, readDump, writeDump } from './dump.js';
 import { classifyDa, classifyHlx6 } from './classify.js';
 import { preflight } from './preflight.js';
-import { buildMigrationPlan } from './migration.js';
+import { buildMigrationPlan, externalImageUrlPrefixes } from './migration.js';
 import { runMigration } from './migration-runner.js';
 import { migrateProjectConfig } from './project-config.js';
 import { createScope } from './scope.js';
@@ -91,6 +91,23 @@ function verifySourceInventory(saved, live) {
   if (savedKeys.size !== saved.length || changed.length || added.length) {
     throw new Error(`Source inventory does not match the snapshot: ${changed.length} changed/missing objects, ${added.length} added objects; use --refresh-source`);
   }
+}
+
+/**
+ * Resolves a site's effective html2md externalImageUrlPrefixes from its config, profile and org config.
+ * Missing or unreadable profile/org configs are treated as absent.
+ */
+async function readExternalImageUrlPrefixes(client, org, siteConfig) {
+  const read = async (key) => {
+    try {
+      return JSON.parse((await getObject(client, 'helix-config-bus', key)).body.toString('utf8'));
+    } catch (error) {
+      if (['NoSuchKey', 'AccessDenied'].includes(error.name)) return null;
+      throw error;
+    }
+  };
+  const profile = await read(`orgs/${org}/profiles/${siteConfig.extends?.profile || 'default'}.json`);
+  return externalImageUrlPrefixes(siteConfig, profile, await read(`orgs/${org}/config.json`));
 }
 
 function withAwsCredentialErrors(client) {
@@ -241,15 +258,21 @@ export async function migrateCli(args, {
       'helix-config-bus', `orgs/${org}/sites/${hlx6Site}.json`));
     const config = JSON.parse(targetConfig.body.toString('utf8'));
     let targetContentBusId = effectiveContentBusId(config.content);
+    const imagePrefixes = {
+      target: await progress.run('Reading target image config', () => readExternalImageUrlPrefixes(hlxClient, org, config)),
+      source: [],
+    };
     try {
       const sourceConfig = await progress.run('Reading source site config', () => getObject(hlxClient,
         'helix-config-bus', `orgs/${daOrg}/sites/${daSite}.json`));
-      const sourceContent = JSON.parse(sourceConfig.body.toString('utf8')).content;
+      const sourceSiteConfig = JSON.parse(sourceConfig.body.toString('utf8'));
+      const sourceContent = sourceSiteConfig.content;
       report.sourceContentBusId = effectiveContentBusId(sourceContent);
       if (sourceContent?.fixedContentBusId === true) {
         targetContentBusId = report.sourceContentBusId;
         progress.log('Source fixedContentBusId=true: using source contentBusId for the target migration scope');
       }
+      imagePrefixes.source = await progress.run('Reading source image config', () => readExternalImageUrlPrefixes(hlxClient, daOrg, sourceSiteConfig));
     } catch (error) {
       if (execute) throw new Error(`Execution requires a readable source site config: ${error.message}`, { cause: error });
       if (!['NoSuchKey', 'AccessDenied'].includes(error.name)) throw error;
@@ -262,6 +285,10 @@ export async function migrateCli(args, {
     if (validTargetContentBusId) report.targetContentBusId = targetContentBusId;
     progress.log(`Target: org=${org}; repo=${hlx6Site}; contentBusId=${report.targetContentBusId || 'unknown (missing or invalid)'}; sourceUrl=${config.content?.source?.url || 'unknown (not configured)'}`);
     progress.log(`Source: org=${daOrg}; repo=${daSite}; contentBusId=${report.sourceContentBusId || 'unknown (not accessible)'}`);
+    report.externalImageUrlPrefixes = [...new Set([...imagePrefixes.source, ...imagePrefixes.target])];
+    if (report.externalImageUrlPrefixes.length) {
+      progress.log(`Site config features.html2md.externalImageUrlPrefixes (source: ${JSON.stringify(imagePrefixes.source)}; target: ${JSON.stringify(imagePrefixes.target)}): matching images are kept unchanged, not uploaded`);
+    }
     const targetEntries = await listSharded(hlxClient, BACKENDS.hlx6.bucket, `${target}/`, {
       concurrency: listingConcurrency, onProgress: progress.onProgress,
     });
@@ -450,6 +477,7 @@ export async function migrateCli(args, {
       onImageUploaded: (url) => report.uploadedImageUrls.push(url),
       onImageReused: (url) => report.reusedImageUrls.push(url),
       onImageMapped: (mapping) => report.imageMappings.push(mapping),
+      externalImageUrlPrefixes: report.externalImageUrlPrefixes,
     }));
     report.objects = result.objects;
     report.keptObjects = result.keptObjects;
@@ -466,6 +494,16 @@ export async function migrateCli(args, {
         count: report.damImageUrls.length, items: report.damImageUrls,
       });
       progress.log(`Warning: ${report.damImageUrls.length} DAM/Dynamic Media image URL(s) found; see report damImageUrls`);
+    }
+    report.externalPrefixImageUrls = result.externalPrefixImageUrls || [];
+    if (report.externalImageUrlPrefixes.length) {
+      const description = `Site config features.html2md.externalImageUrlPrefixes is set (${report.externalImageUrlPrefixes.join(', ')}); matching image URLs are kept unchanged as on DA preview, but HLX6 ignores this setting: source API saves and source-bus previews intern every image except built-in prefixes, so these images may be copied to the media bus on the next save or preview`;
+      report.warnings.push({
+        id: 'external-image-url-prefixes', severity: 'warning', description,
+        count: report.externalPrefixImageUrls.length || report.externalImageUrlPrefixes.length,
+        prefixes: report.externalImageUrlPrefixes, items: report.externalPrefixImageUrls,
+      });
+      progress.log(`Warning: externalImageUrlPrefixes set; ${report.externalPrefixImageUrls.length} image URL(s) kept unchanged; see report externalPrefixImageUrls`);
     }
     report.urlRewrites = result.urlRewrites;
     report.statuses = [...result.statuses].map(([key, status]) => ({ key, status }));
