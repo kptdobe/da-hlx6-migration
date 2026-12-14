@@ -105,19 +105,6 @@ export function activeObjects(objects, statuses) {
   return objects.filter((object) => !SKIPPED_STATUSES.has(statuses.get(object.key)));
 }
 
-// "dam" only as a delimited token (e.g. /content/dam/), so names like "amsterdam" don't match.
-const DAM_IMAGE_URL = /(?:^|[^a-z0-9])dam(?:[^a-z0-9]|$)|dynamicmedia/i;
-
-/**
- * Lists image URLs that look like DAM / Dynamic Media assets, with the source keys referencing them.
- * Scans all image URLs, including kept Dynamic Media delivery URLs that are never uploaded.
- * @param {object[]} objects Plan objects.
- * @returns {{url: string, sourceKeys: string[]}[]} Matching URLs.
- */
-export function collectDamImageUrls(objects) {
-  return collectMatchingImageUrls(objects, (url) => DAM_IMAGE_URL.test(url));
-}
-
 /**
  * Lists image URLs kept unchanged because they match the site's `externalImageUrlPrefixes`.
  * @param {object[]} objects Plan objects.
@@ -290,10 +277,6 @@ export async function runMigration(plan, {
   if (keptObjects) {
     onProgress({ phase: 'Keeping existing target objects', completed: keptObjects, total: plan.objects.length });
   }
-  const damImageUrls = collectDamImageUrls(active);
-  if (damImageUrls.length) {
-    onProgress({ phase: 'DAM image URLs detected', count: damImageUrls.length, urls: damImageUrls.map(({ url }) => url) });
-  }
   const externalPrefixImageUrls = collectExternalPrefixImageUrls(active, externalImageUrlPrefixes);
   if (externalPrefixImageUrls.length) {
     onProgress({
@@ -309,7 +292,6 @@ export async function runMigration(plan, {
       dryRun: true,
       statuses,
       imageUrls,
-      damImageUrls,
       externalPrefixImageUrls,
       imageErrors: [],
       uploadedImageUrls: [],
@@ -387,7 +369,6 @@ export async function runMigration(plan, {
     reusedImageUrls,
     imageMappings,
     imageErrors,
-    damImageUrls,
     externalPrefixImageUrls,
     urlRewrites: objects.flatMap((object) => object.urlRewrites),
     objects: active.length,

@@ -486,15 +486,6 @@ export async function migrateCli(args, {
     report.reusedImageUrls = result.reusedImageUrls || [];
     report.imageMappings = result.imageMappings || [];
     report.imageErrors = result.imageErrors;
-    report.damImageUrls = result.damImageUrls || [];
-    if (report.damImageUrls.length) {
-      const description = 'Image URLs reference a DAM / Dynamic Media ("dam" or "dynamicmedia"); the project may use a DAM and the target handling of these images is not defined yet — review before migrating';
-      report.warnings.push({
-        id: 'dam-image-urls', severity: 'warning', description,
-        count: report.damImageUrls.length, items: report.damImageUrls,
-      });
-      progress.log(`Warning: ${report.damImageUrls.length} DAM/Dynamic Media image URL(s) found; see report damImageUrls`);
-    }
     report.externalPrefixImageUrls = result.externalPrefixImageUrls || [];
     if (report.externalImageUrlPrefixes.length) {
       const description = `Site config features.html2md.externalImageUrlPrefixes is set (${report.externalImageUrlPrefixes.join(', ')}); matching image URLs are kept unchanged as on DA preview, but HLX6 ignores this setting: source API saves and source-bus previews intern every image except built-in prefixes, so these images may be copied to the media bus on the next save or preview`;
