@@ -471,6 +471,8 @@ function selection() {
     target: differentTarget.checked ? `${form.elements.targetOrg.value}/${form.elements.targetSite.value}` : source,
     ignoredFolders: form.elements.ignoredFolders.value.split(/\r?\n/).map((folder) => folder.trim()).filter(Boolean),
     keepExisting: form.elements.keepExisting.checked,
+    keepImagePrefixes: form.elements.keepImagePrefixes.value.split(/\r?\n/).map((prefix) => prefix.trim()).filter(Boolean),
+    internDamImages: form.elements.internDamImages.checked,
   };
 }
 
@@ -479,6 +481,8 @@ function matchesSelection(job) {
   const folders = (values) => JSON.stringify([...new Set(values.map((value) => value.replace(/\/+$/, '')))].sort());
   return job.source === selected.source && job.target === selected.target
     && Boolean(job.keepExisting) === selected.keepExisting
+    && Boolean(job.internDamImages) === selected.internDamImages
+    && JSON.stringify([...(job.keepImagePrefixes ?? [])].sort()) === JSON.stringify([...selected.keepImagePrefixes].sort())
     && folders(job.ignoredFolders ?? []) === folders(selected.ignoredFolders);
 }
 
@@ -500,6 +504,7 @@ function saveSelection() {
       targetOrg: form.elements.targetOrg.value, targetSite: form.elements.targetSite.value,
       differentTarget: differentTarget.checked, ignoredFolders: form.elements.ignoredFolders.value,
       keepExisting: form.elements.keepExisting.checked,
+      keepImagePrefixes: form.elements.keepImagePrefixes.value, internDamImages: form.elements.internDamImages.checked,
     }));
     $('#selection-notice').hidden = true;
   } catch {
@@ -517,12 +522,16 @@ function restoreSelection() {
       || !['org', 'site', 'targetOrg', 'targetSite'].every((key) => typeof selected[key] === 'string')
       || typeof selected.differentTarget !== 'boolean'
       || (selected.ignoredFolders !== undefined && typeof selected.ignoredFolders !== 'string')
-      || (selected.keepExisting !== undefined && typeof selected.keepExisting !== 'boolean')) {
+      || (selected.keepExisting !== undefined && typeof selected.keepExisting !== 'boolean')
+      || (selected.keepImagePrefixes !== undefined && typeof selected.keepImagePrefixes !== 'string')
+      || (selected.internDamImages !== undefined && typeof selected.internDamImages !== 'boolean')) {
       throw new Error('Invalid saved site selection');
     }
     for (const key of ['org', 'site', 'targetOrg', 'targetSite']) form.elements[key].value = selected[key];
     form.elements.ignoredFolders.value = selected.ignoredFolders ?? '';
     form.elements.keepExisting.checked = selected.keepExisting === true;
+    form.elements.keepImagePrefixes.value = selected.keepImagePrefixes ?? '';
+    form.elements.internDamImages.checked = selected.internDamImages === true;
     differentTarget.checked = selected.differentTarget;
     updateTargetFields();
     hasSelection = true;
@@ -538,6 +547,8 @@ function adoptSelection(job) {
   differentTarget.checked = job.source !== job.target;
   form.elements.ignoredFolders.value = (job.ignoredFolders ?? []).join('\n');
   form.elements.keepExisting.checked = job.keepExisting === true;
+  form.elements.keepImagePrefixes.value = (job.keepImagePrefixes ?? []).join('\n');
+  form.elements.internDamImages.checked = job.internDamImages === true;
   updateTargetFields();
   saveSelection();
 }

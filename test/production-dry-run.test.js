@@ -90,6 +90,59 @@ it('logs skipped audit records and persists their original lines in the private 
   }
 });
 
+it('blocks full validation on DAM images until they are kept or interned by decision', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'migration-dam-images-'));
+  const dump = path.join(directory, 'dump');
+  const envFile = path.join(directory, 'env');
+  const aem = 'https://www.example.com/content/dam/site/hero.jpg';
+  const dam = 'https://dam.example.org/assets/logo.png';
+  const cdn = 'https://cdn.example.com/other.jpg';
+  try {
+    await fs.writeFile(envFile, '');
+    await scanSite({
+      client: fakeClient({
+        'acme/web/index.html': { body: `<main><img src="${aem}"><img src="${dam}"><img src="${cdn}"></main>`, metadata: { id: 'id' } },
+      }),
+      backend: 'da', bucket: 'aem-content', org: 'acme', site: 'web', outDir: dump,
+    });
+    const run = async (flags, target = {}) => migrateCli([
+      'acme/web', 'acme/web', '--full-validation', '--source-dump', dump, '-e', envFile,
+      '-o', path.join(directory, `report-${Math.random()}.json`), ...flags,
+    ], {
+      createReadClient: () => fakeClient({ 'orgs/acme/sites/web.json': { body: JSON.stringify({ content: { source: target } }) } }),
+      createWriteClient: () => { throw new Error('Dry run must not create a writer'); },
+      tokenProvider: () => 'test-token',
+      fetchImpl: async () => ({ status: 404 }),
+      progress: {
+        summary() {}, log() {}, onProgress() {}, close() {}, async run(label, operation) { return operation(); },
+      },
+    });
+
+    const blocked = await run([]);
+    assert.equal(blocked.damImages.decision, 'required');
+    assert.match(blocked.blockers[0], /--keep-image-prefix https:\/\/www\.example\.com\/content\/dam\/ --keep-image-prefix https:\/\/dam\.example\.org\//);
+    assert.match(blocked.blockers[0], /--intern-dam-images/);
+    assert.equal(blocked.imageUrls, undefined);
+
+    const mixed = await run(['--keep-image-prefix', 'https://www.example.com/content/dam/', '--intern-dam-images']);
+    assert.deepEqual(mixed.blockers, []);
+    assert.equal(mixed.damImages.decision, 'intern');
+    assert.deepEqual(mixed.imageUrls.sort(), [cdn, dam].sort());
+    assert.deepEqual(mixed.warnings.find(({ id }) => id === 'dam-images-interned').items.map(({ prefix }) => prefix), ['https://dam.example.org/']);
+
+    // Prefixes already configured on HLX6 count as a decision.
+    const kept = await run(['--keep-image-prefix', 'https://dam.example.org/'], { type: 'sourcebus', externalImageUrlPrefixes: ['https://www.example.com/content/dam/'] });
+    assert.deepEqual(kept.blockers, []);
+    assert.equal(kept.damImages.decision, 'keep');
+    assert.deepEqual(kept.imageUrls, [cdn]);
+    assert.deepEqual(kept.externalImageUrlPrefixes.sort(), ['https://dam.example.org/', 'https://www.example.com/content/dam/']);
+
+    await assert.rejects(run(['--keep-image-prefix', 'www.example.com/dam/']), /absolute http/);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 it('keeps images matching the effective externalImageUrlPrefixes and warns in full-validation dry runs', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'migration-external-images-'));
   const dump = path.join(directory, 'dump');

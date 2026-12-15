@@ -358,6 +358,26 @@ it('loads separate source/destination configs and explicitly opts into full vali
   assert.ok(!invocation.includes('--keep-existing'));
 });
 
+it('forwards DAM image decisions as read-only dry-run options', async (t) => {
+  let invocation;
+  const { post, finished } = await start(t, {
+    runDryRun: async (args) => {
+      invocation = args;
+      return reportFor(...args.slice(-2));
+    },
+  });
+  await post({
+    source: 'org/site', fullValidation: true, internDamImages: true,
+    keepImagePrefixes: [' https://www.example.com/content/dam/ ', '', 'https://dam.example.org/'],
+  });
+  const job = await finished();
+  assert.deepEqual(job.keepImagePrefixes, ['https://www.example.com/content/dam/', 'https://dam.example.org/']);
+  assert.equal(job.internDamImages, true);
+  assert.deepEqual(invocation.filter((arg, index) => invocation[index - 1] === '--keep-image-prefix'),
+    ['https://www.example.com/content/dam/', 'https://dam.example.org/']);
+  assert.ok(invocation.includes('--intern-dam-images') && invocation.includes('--dry-run') && !invocation.includes('--execute'));
+});
+
 it('forwards keepExisting as a read-only dry-run option', async (t) => {
   let invocation;
   const { post, finished } = await start(t, {

@@ -103,6 +103,35 @@ categories, warnings, blockers, skipped checks and resolved bus IDs.
 Reports are owner-only JSON files under `analysis/<source-org>/<source-site>/`; `-o` selects a new path.
 Every generated output belongs under an `analysis/<org>/<site>/` folder.
 
+### DAM images
+
+Sites often reference images on a DAM (e.g. a legacy AEM `https://www.example.com/content/dam/...`).
+By default HLX6 copies every external image into the media bus on editor saves and
+previews, and so does the migration; the stored source then shows `media_...` URLs
+instead of the DAM URLs. HLX6 keeps images matching the site config's
+`content.source.externalImageUrlPrefixes` unchanged
+([adobe/helix-api-service#653](https://github.com/adobe/helix-api-service/pull/653)).
+
+Full validation and execution detect DAM image URLs (a `dam` path segment or host
+label) before any write and group them by suggested prefix (e.g.
+`https://www.example.com/content/dam/`). If any is not covered by a kept prefix,
+the run is **blocked** until a decision is given:
+
+- keep them as DAM references: `--keep-image-prefix <prefix>` (repeatable, one per
+  DAM host or path). The migration does not upload them, and the cutover adds the
+  prefixes to `content.source.externalImageUrlPrefixes`;
+- or copy them into the media bus: `--intern-dam-images`.
+
+Both can be combined (kept prefixes stay external, the rest is copied). Prefixes already
+in the target's `content.source.externalImageUrlPrefixes`, and the DA-era
+`features.html2md.externalImageUrlPrefixes` (site, profile or org), count as kept and
+are carried into `content.source` at cutover. The report's `damImages` lists each
+prefix with URL and object counts, examples and the decision (`none`, `keep`,
+`intern`, `required`). The cutover keeps existing prefixes and fails if the config
+service drops them; for a skipped cutover, pass the same prefixes to `bin/cutover.js
+--keep-image-prefix`. Inventory-only dry runs skip this check (`dam-images` in
+`skippedChecks`).
+
 ### Persistent activity logs
 
 Every CLI migration, inventory and full-validation run also writes a private
@@ -125,9 +154,9 @@ references, per-image reused/uploaded/failed outcomes (with the replacement
 `mediaUrl`/`relativeUrl`), errors and the final result. The JSON report's
 `imageMappings` lists every original image URL with its media URL and the source
 keys referencing it ([migration rules §8](docs/04-migration-rules.md#8-images-r9-upload-procedure)).
-Images matching the site config's `features.html2md.externalImageUrlPrefixes`
-are kept unchanged (as DA preview does), listed in `externalPrefixImageUrls` and
-reported as an `external-image-url-prefixes` warning, since HLX6 ignores that setting.
+Images matching a kept image prefix are left unchanged, listed in
+`externalPrefixImageUrls` and reported as an `external-image-url-prefixes` warning
+(see [DAM images](#dam-images)).
 Entry records retain source/target keys, counters and statuses where applicable.
 Credentials, request headers and raw source documents are not dumped.
 

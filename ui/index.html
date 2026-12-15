@@ -98,6 +98,9 @@
                 <p class="hint">Exclude these folders and their history. Live inventory may need metadata requests to resolve versions. Excluded content is never downloaded.</p>
                 <label class="option"><input name="keepExisting" type="checkbox"> Keep existing destination objects</label>
                 <p class="hint">Preserve objects already authored on the HLX6 destination. Matching DA paths, and their versions and audit history, are not migrated.</p>
+                <label>Keep DAM image prefixes (one per line)<textarea name="keepImagePrefixes" rows="2" placeholder="https://www.example.com/content/dam/"></textarea></label>
+                <label class="option"><input name="internDamImages" type="checkbox"> Copy other DAM images into the media bus</label>
+                <p class="hint">DAM images block the migration until decided: kept prefixes stay DAM references (added to the site config at cutover); otherwise they are copied into the media bus.</p>
               </details>
               <p id="selection-notice" class="notice" role="status" hidden></p>
               <div class="step-footer"><button type="button" class="secondary" data-go="1">Back</button><button id="prepare-button" type="submit">Analyze site <span aria-hidden="true">&rarr;</span></button></div>

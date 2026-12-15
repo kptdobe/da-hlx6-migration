@@ -427,6 +427,69 @@ export function collectExternalImageUrls(html, org, site, externalPrefixes) {
   return collectImageUrls(html).filter((url) => !shouldKeepImageUrl(url, org, site, externalPrefixes));
 }
 
+/**
+ * Suggested `content.source.externalImageUrlPrefixes` entry for an image URL that looks like a
+ * DAM asset: a `dam` path segment (e.g. AEM `/content/dam/`) or a `dam` host label
+ * (e.g. `dam.example.com`, `my-dam.example.com`). Matching is case-insensitive.
+ * @param {string} url
+ * @returns {string|undefined} Origin plus path up to the `dam` segment, or the origin.
+ */
+export function damImagePrefix(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) return undefined;
+  const segments = parsed.pathname.split('/').slice(1, -1);
+  const index = segments.findIndex((segment) => segment.toLowerCase() === 'dam');
+  if (index >= 0) return `${parsed.origin}/${segments.slice(0, index + 1).join('/')}/`;
+  if (parsed.hostname.split(/[.-]/).some((label) => label.toLowerCase() === 'dam')) return `${parsed.origin}/`;
+  return undefined;
+}
+
+/**
+ * `content.source.externalImageUrlPrefixes` (string or array) of a site config: images HLX6
+ * keeps unchanged on source saves and source-bus previews (adobe/helix-api-service#653).
+ * @param {object} siteConfig
+ * @returns {string[]} Non-empty prefixes.
+ */
+export function sourceImageUrlPrefixes(siteConfig) {
+  const value = siteConfig?.content?.source?.externalImageUrlPrefixes;
+  return (Array.isArray(value) ? value : [value]).filter((prefix) => typeof prefix === 'string' && prefix);
+}
+
+/**
+ * Groups DAM-looking external image URLs of HTML objects by suggested prefix, and whether each
+ * URL is covered by a prefix the site keeps unchanged.
+ * @param {object[]} objects Planned objects with HTML bodies.
+ * @param {object} options
+ * @param {string[]} options.keptPrefixes Prefixes kept unchanged on HLX6 or by decision.
+ * @returns {{prefix:string, urls:number, uncoveredUrls:number, sourceKeys:number, examples:object[]}[]}
+ */
+export function analyzeDamImages(objects, { org, site, keptPrefixes = [] }) {
+  const byPrefix = new Map();
+  for (const object of objects.filter(({ contentType, body }) => contentType === 'text/html' && body)) {
+    for (const url of collectExternalImageUrls(object.body.toString('utf8'), org, site, [])) {
+      const prefix = damImagePrefix(url);
+      if (!prefix) continue;
+      const group = byPrefix.get(prefix) || { prefix, urls: new Set(), uncovered: new Set(), sourceKeys: new Set(), examples: [] };
+      byPrefix.set(prefix, group);
+      group.urls.add(url);
+      group.sourceKeys.add(object.sourceKey || object.key);
+      if (!keptPrefixes.some((kept) => url.startsWith(kept))) group.uncovered.add(url);
+      if (group.examples.length < 5 && !group.examples.some((example) => example.url === url)) {
+        group.examples.push({ url, sourceKey: object.sourceKey || object.key });
+      }
+    }
+  }
+  return [...byPrefix.values()].sort((a, b) => b.urls.size - a.urls.size).map((group) => ({
+    prefix: group.prefix, urls: group.urls.size, uncoveredUrls: group.uncovered.size,
+    sourceKeys: group.sourceKeys.size, examples: group.examples,
+  }));
+}
+
 export function rewriteImageUrls(html, replacements, org, site, externalPrefixes) {
   if (!replacements.size) return html;
   const rewrittenUrl = (url) => (shouldKeepImageUrl(url, org, site, externalPrefixes) ? url : replacements.get(url) || url);

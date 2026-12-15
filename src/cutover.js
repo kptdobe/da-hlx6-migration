@@ -146,19 +146,37 @@ function assertExpectedBus(content, expectedContentBusId, url) {
  * @param {string} options.expectedContentBusId Content bus used by the migration scope.
  * @returns {Promise<{status: 'exists'|'written', url: string, contentBusId: string}>}
  */
+/**
+ * Image prefixes HLX6 keeps unchanged after the cutover: the ones already configured on the
+ * site's `content.source` plus the requested ones (e.g. DAM hosts decided during the migration).
+ */
+function keptImagePrefixes(content, requested = []) {
+  const current = content.source?.externalImageUrlPrefixes;
+  return [...new Set([...(Array.isArray(current) ? current : [current]), ...requested]
+    .filter((prefix) => typeof prefix === 'string' && prefix))];
+}
+
+function hasPrefixes(content, prefixes) {
+  const current = keptImagePrefixes(content);
+  return prefixes.every((prefix) => current.includes(prefix));
+}
+
 export async function switchToSourceBus({
-  org, site, token, expectedContentBusId, fetchImpl = fetch,
+  org, site, token, expectedContentBusId, externalImageUrlPrefixes = [], fetchImpl = fetch,
 }) {
   const options = { org, site, token, fetchImpl };
   const { config: url } = configUrls(org, site);
   const content = await readContent(options);
   const contentBusId = assertExpectedBus(content, expectedContentBusId, url);
+  const prefixes = keptImagePrefixes(content, externalImageUrlPrefixes);
   if (content.fixedContentBusId === true && content.contentBusId === contentBusId
-    && content.source?.type === 'sourcebus') {
-    return { status: 'exists', url, contentBusId };
+    && content.source?.type === 'sourcebus' && hasPrefixes(content, prefixes)) {
+    return { status: 'exists', url, contentBusId, externalImageUrlPrefixes: prefixes };
   }
+  // The new source keeps the image prefixes, which HLX6 honors on saves and previews.
   await writeContent(options, {
-    ...content, contentBusId, fixedContentBusId: true, source: { type: 'sourcebus' },
+    ...content, contentBusId, fixedContentBusId: true,
+    source: { type: 'sourcebus', ...(prefixes.length && { externalImageUrlPrefixes: prefixes }) },
   });
   const updated = await readContent(options);
   if (updated.fixedContentBusId !== true || updated.contentBusId !== contentBusId) {
@@ -167,7 +185,10 @@ export async function switchToSourceBus({
   if (updated.source?.type !== 'sourcebus') {
     throw new Error(`Target content source is "${updated.source?.type}" after switching to sourcebus: ${url}`);
   }
-  return { status: 'written', url, contentBusId };
+  if (!hasPrefixes(updated, prefixes)) {
+    throw new Error(`Target content source lacks externalImageUrlPrefixes ${JSON.stringify(prefixes)} after switching to sourcebus; editor saves would copy those images to the media bus: ${url}`);
+  }
+  return { status: 'written', url, contentBusId, externalImageUrlPrefixes: prefixes };
 }
 
 /**
@@ -179,24 +200,27 @@ export async function switchToSourceBus({
  * @returns {Promise<object>} The updated state.
  */
 export async function runCutover({
-  org, site, token, kv, expectedContentBusId, execute = false, fetchImpl = fetch,
+  org, site, token, kv, expectedContentBusId, externalImageUrlPrefixes = [], execute = false, fetchImpl = fetch,
   run = (label, operation) => operation(), log = () => {}, state = {},
 }) {
   const key = siteBackendKey(org, site);
   state.status = 'failed';
   if (execute) {
     state.config = await run('Cutover: pinning content bus and switching source to sourcebus', () => switchToSourceBus({
-      org, site, token, expectedContentBusId, fetchImpl,
+      org, site, token, expectedContentBusId, externalImageUrlPrefixes, fetchImpl,
     }));
   } else {
     const { config: url } = configUrls(org, site);
     const content = await run('Cutover: reading target config', () => readContent({ org, site, token, fetchImpl }));
     const contentBusId = assertExpectedBus(content, expectedContentBusId ?? effectiveContentBusId(content), url);
+    const prefixes = keptImagePrefixes(content, externalImageUrlPrefixes);
     const done = content.fixedContentBusId === true && content.contentBusId === contentBusId
-      && content.source?.type === 'sourcebus';
-    state.config = { status: done ? 'exists' : 'planned', url, contentBusId, source: content.source?.type };
+      && content.source?.type === 'sourcebus' && hasPrefixes(content, prefixes);
+    state.config = {
+      status: done ? 'exists' : 'planned', url, contentBusId, source: content.source?.type, externalImageUrlPrefixes: prefixes,
+    };
   }
-  log(`Cutover config: ${state.config.status}; fixedContentBusId=true; contentBusId=${state.config.contentBusId}; source=sourcebus`);
+  log(`Cutover config: ${state.config.status}; fixedContentBusId=true; contentBusId=${state.config.contentBusId}; source=sourcebus; externalImageUrlPrefixes=${JSON.stringify(state.config.externalImageUrlPrefixes || [])}`);
   state.siteBackend = { key, previous: await run(`Cutover: reading DA_SITE_BACKENDS ${key}`, () => kv.get(key)) };
   if (execute && state.siteBackend.previous?.trim().toLowerCase() !== 'hlx6') {
     await run(`Cutover: setting DA_SITE_BACKENDS ${key} to hlx6`, () => setSiteBackend({ kv, key }));

@@ -54,9 +54,36 @@ it('pins the content bus and switches to sourcebus in one config update before s
   assert.equal(apis.calls.find(({ url }) => url === KV).auth, 'Bearer cf-token');
   assert.deepEqual(state, {
     status: 'completed',
-    config: { status: 'written', url: CONFIG, contentBusId: BUS },
+    config: { status: 'written', url: CONFIG, contentBusId: BUS, externalImageUrlPrefixes: [] },
     siteBackend: { key: 'acme/web', previous: 'da', value: 'hlx6' },
   });
+});
+
+it('keeps existing image prefixes and adds decided ones when switching to sourcebus', async () => {
+  const apis = fakeApis({ content: {
+    contentBusId: BUS, source: { type: 'markup', url: 'https://content.da.live/acme/web/', externalImageUrlPrefixes: ['https://a.example/dam/'] },
+  } });
+  const state = await cutover(apis, { externalImageUrlPrefixes: ['https://b.example/content/dam/', 'https://a.example/dam/'] });
+  assert.deepEqual(apis.state.content.source, {
+    type: 'sourcebus', externalImageUrlPrefixes: ['https://a.example/dam/', 'https://b.example/content/dam/'],
+  });
+  assert.deepEqual(state.config.externalImageUrlPrefixes, ['https://a.example/dam/', 'https://b.example/content/dam/']);
+  // Already cut over: a new prefix is still added; nothing changes when all are present.
+  await cutover(apis, { externalImageUrlPrefixes: ['https://c.example/dam/'] });
+  assert.deepEqual(apis.state.content.source.externalImageUrlPrefixes,
+    ['https://a.example/dam/', 'https://b.example/content/dam/', 'https://c.example/dam/']);
+  const posts = apis.calls.filter(({ method }) => method === 'POST').length;
+  assert.equal((await cutover(apis, { externalImageUrlPrefixes: ['https://c.example/dam/'] })).config.status, 'exists');
+  assert.equal(apis.calls.filter(({ method }) => method === 'POST').length, posts);
+});
+
+it('fails the cutover when the config service drops the image prefixes', async () => {
+  const apis = fakeApis({
+    content: { contentBusId: BUS, source: { type: 'markup' } },
+    configPost: (body) => ({ ...body, source: { type: 'sourcebus' } }),
+  });
+  await assert.rejects(cutover(apis, { externalImageUrlPrefixes: ['https://a.example/dam/'] }), /lacks externalImageUrlPrefixes/);
+  assert.equal(apis.state.kv, 'da');
 });
 
 it('replaces a legacy string pin with the boolean flag on the same content bus', async () => {

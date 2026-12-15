@@ -11,6 +11,7 @@ When the user asks for a migration (including "full migration" or "migrate and c
 	```
 
 - `-x` includes the cutover. Do not run separate cutover dry runs or ask before cutting over. Use `--no-cutover` only if the user asks for it.
+- If the dry run is blocked by DAM images (`damImages.decision: "required"`), do not choose: report the suggested prefixes with their URL and object counts and ask the user whether to keep them as DAM references (`--keep-image-prefix <prefix>`, repeatable) or copy them into the media bus (`--intern-dam-images`). Then re-run both commands with that decision.
 - If the run is blocked or the cutover fails, diagnose it from the report and activity log, then report to the user. After fixing the cause, re-run only the failed part (e.g. `node bin/cutover.js <target> -x --content-bus-id <targetContentBusId>`).
 - After success, report the outcome: objects written, config state, `DA_SITE_BACKENDS` value.
 

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildMigrationPlan, collectImageUrls, collectExternalImageUrls, externalImageUrlPrefixes, firstEmail, parseAudit, rewriteImageUrls,
+  buildMigrationPlan, collectImageUrls, collectExternalImageUrls, damImagePrefix, externalImageUrlPrefixes, firstEmail, parseAudit, rewriteImageUrls,
 } from '../src/migration.js';
 import { classifyDa } from '../src/classify.js';
 import { rewriteDaUrls, rewriteDaBody } from '../src/da-urls.js';
@@ -546,6 +546,17 @@ describe('image URL handling', () => {
     ]), 'kptdobe', 'sample', prefixes);
     assert.match(result, /src="https:\/\/images\.example\/external\.jpg"/);
   });
+  it('suggests a kept prefix for DAM-looking image URLs only', () => {
+    assert.equal(damImagePrefix('https://www.edc.ca/content/dam/edc/en/a.jpg'), 'https://www.edc.ca/content/dam/');
+    assert.equal(damImagePrefix('https://www.example.com/Content/DAM/x/a.png?w=1'), 'https://www.example.com/Content/DAM/');
+    assert.equal(damImagePrefix('https://dam.example.com/is/image/hero'), 'https://dam.example.com/');
+    assert.equal(damImagePrefix('https://my-dam.example.com/a.png'), 'https://my-dam.example.com/');
+    for (const url of ['https://www.amsterdam.nl/a.jpg', 'https://www.example.com/adam/a.jpg', 'https://www.example.com/images/dam',
+      './media_1ab.jpg', 'data:image/png;base64,AA', 'not a url']) {
+      assert.equal(damImagePrefix(url), undefined, url);
+    }
+  });
+
   it('resolves externalImageUrlPrefixes with site, profile, then org precedence', () => {
     const config = (value) => ({ features: { html2md: { externalImageUrlPrefixes: value } } });
     assert.deepEqual(externalImageUrlPrefixes(config('https://a/'), config(['https://b/'])), ['https://a/']);

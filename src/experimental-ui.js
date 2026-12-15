@@ -31,16 +31,21 @@ async function readInput(request) {
   }
   const input = JSON.parse(body);
   if (!input || typeof input !== 'object' || Array.isArray(input)
-    || Object.keys(input).some((key) => !['source', 'target', 'fullValidation', 'ignoredFolders', 'keepExisting'].includes(key))
+    || Object.keys(input).some((key) => !['source', 'target', 'fullValidation', 'ignoredFolders', 'keepExisting', 'keepImagePrefixes', 'internDamImages'].includes(key))
     || typeof input.source !== 'string' || !SITE.test(input.source)
     || (input.target !== undefined && (typeof input.target !== 'string' || !SITE.test(input.target)))
     || (input.fullValidation !== undefined && typeof input.fullValidation !== 'boolean')
-    || (input.keepExisting !== undefined && typeof input.keepExisting !== 'boolean')) {
-    throw new Error('Expected source and optional target as org/site, and optional fullValidation/keepExisting booleans');
+    || (input.keepExisting !== undefined && typeof input.keepExisting !== 'boolean')
+    || (input.internDamImages !== undefined && typeof input.internDamImages !== 'boolean')
+    || (input.keepImagePrefixes !== undefined && (!Array.isArray(input.keepImagePrefixes)
+      || input.keepImagePrefixes.some((prefix) => typeof prefix !== 'string')))) {
+    throw new Error('Expected source and optional target as org/site, optional fullValidation/keepExisting/internDamImages booleans and keepImagePrefixes strings');
   }
   return {
     source: input.source, target: input.target ?? input.source, fullValidation: input.fullValidation === true,
     ignoredFolders: normalizeIgnoredFolders(input.ignoredFolders), keepExisting: input.keepExisting === true,
+    keepImagePrefixes: [...new Set((input.keepImagePrefixes || []).map((prefix) => prefix.trim()).filter(Boolean))],
+    internDamImages: input.internDamImages === true,
   };
 }
 
@@ -50,7 +55,7 @@ function summarizeAnalysis(report) {
     'source', 'target', 'dryRun', 'validation', 'startedAt', 'finishedAt',
     'sourceObjects', 'targetObjects', 'targetFiles', 'sourceBytes', 'targetBytes',
     'sourceSummary', 'targetSummary', 'sourceContentBusId', 'targetContentBusId',
-    'sourceConfigWarning', 'blockers', 'skippedChecks', 'ignoredFolders', 'keepExisting',
+    'sourceConfigWarning', 'blockers', 'skippedChecks', 'ignoredFolders', 'keepExisting', 'damImages',
   ]) {
     if (report[key] !== undefined) summary[key] = report[key];
   }
@@ -131,6 +136,8 @@ export function createExperimentalUiServer({
         ...(current.fullValidation ? ['--full-validation'] : []),
         ...current.ignoredFolders.flatMap((folder) => ['--ignore-folder', folder]),
         ...(current.keepExisting ? ['--keep-existing'] : []),
+        ...current.keepImagePrefixes.flatMap((prefix) => ['--keep-image-prefix', prefix]),
+        ...(current.internDamImages ? ['--intern-dam-images'] : []),
         current.source, current.target,
       ], { tokenProvider: () => token, fetchImpl, progress, awsAuth });
       if (!current.report || current.report.dryRun !== true) throw new Error('Expected a read-only dry-run report');
@@ -203,6 +210,8 @@ export function createExperimentalUiServer({
         }
         const sameSelection = job && input.source === job.source && input.target === job.target
           && input.keepExisting === job.keepExisting
+          && input.internDamImages === job.internDamImages
+          && JSON.stringify(input.keepImagePrefixes.toSorted()) === JSON.stringify(job.keepImagePrefixes.toSorted())
           && JSON.stringify(input.ignoredFolders.toSorted()) === JSON.stringify(job.ignoredFolders.toSorted());
         const analysisReport = input.fullValidation && sameSelection
           ? (job.fullValidation ? job.analysisReport : job.report && summarizeAnalysis(job.report)) : undefined;

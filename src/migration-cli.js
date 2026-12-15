@@ -5,7 +5,9 @@ import { BACKENDS, applyDevVars, createClient, createMigrationClient, getObject,
 import { scanSite, readDump, writeDump } from './dump.js';
 import { classifyDa, classifyHlx6 } from './classify.js';
 import { preflight } from './preflight.js';
-import { buildMigrationPlan, externalImageUrlPrefixes, hasStructuredContent } from './migration.js';
+import {
+  analyzeDamImages, buildMigrationPlan, externalImageUrlPrefixes, hasStructuredContent, sourceImageUrlPrefixes,
+} from './migration.js';
 import { runMigration } from './migration-runner.js';
 import { migrateProjectConfig } from './project-config.js';
 import { createScope } from './scope.js';
@@ -43,6 +45,10 @@ Options:
       --role-arn          scoped migration role (default: MIGRATION_ROLE_ARN or shared role)
       --overwrite         allow writes to a nonempty target; writes still require -x
       --keep-existing     preserve objects authored on the target; skip matching DA paths and their history
+      --keep-image-prefix keep images under this URL prefix (e.g. a DAM) as external references: not
+                          uploaded during migration, and added to the target's
+                          content.source.externalImageUrlPrefixes at cutover (repeatable)
+      --intern-dam-images agree to copy DAM images not covered by a kept prefix into the media bus
   -e, --env-file          credentials/config file (default: .dev.vars)
       --source-dump       plan from a local DA dump instead of scanning live
       --ignore-folder     exclude a site folder and its history (repeatable; metadata reads required)
@@ -148,6 +154,8 @@ export async function migrateCli(args, {
       'role-arn': { type: 'string' },
       overwrite: { type: 'boolean' },
       'keep-existing': { type: 'boolean' },
+      'keep-image-prefix': { type: 'string', multiple: true },
+      'intern-dam-images': { type: 'boolean' },
       'no-cutover': { type: 'boolean' },
       'env-file': { type: 'string', short: 'e', default: '.dev.vars' },
       'refresh-source': { type: 'boolean' },
@@ -175,6 +183,10 @@ export async function migrateCli(args, {
     throw new Error('--resume requires --execute and --source-dump, and cannot be combined with --refresh-source');
   }
   if (values['no-cutover'] && !values.execute) throw new Error('--no-cutover requires --execute');
+  const keptImagePrefixes = [...new Set(values['keep-image-prefix'] || [])];
+  if (keptImagePrefixes.some((prefix) => !/^https?:\/\/[^/\s*]+\/[^\s*]*$/.test(prefix))) {
+    throw new Error('--keep-image-prefix must be an absolute http(s) URL with a path, e.g. https://www.example.com/content/dam/');
+  }
   if (values.execute && !values['refresh-source'] && !values.resume) {
     throw new Error('Execution requires --refresh-source or --resume with a complete --source-dump');
   }
@@ -229,6 +241,7 @@ export async function migrateCli(args, {
       { id: 'migration-plan', reason: 'Requires document metadata and audit/version bodies; use --full-validation' },
       { id: 'destination-ownership', reason: 'Requires migration hashes and target ownership metadata' },
       { id: 'external-images', reason: 'API-compatible image upload selection requires parsing HTML bodies' },
+      { id: 'dam-images', reason: 'DAM image detection requires parsing HTML bodies; use --full-validation before execution' },
       { id: 'project-config', reason: 'Project config comparison is part of --full-validation' },
       { id: 'da-url-rewrites', reason: 'Same-site DA URL discovery requires source bodies and project config; use --full-validation' },
     ] }),
@@ -261,6 +274,7 @@ export async function migrateCli(args, {
     const imagePrefixes = {
       target: await progress.run('Reading target image config', () => readExternalImageUrlPrefixes(hlxClient, org, config)),
       source: [],
+      hlx6: sourceImageUrlPrefixes(config),
     };
     try {
       const sourceConfig = await progress.run('Reading source site config', () => getObject(hlxClient,
@@ -273,6 +287,7 @@ export async function migrateCli(args, {
         progress.log('Source fixedContentBusId=true: using source contentBusId for the target migration scope');
       }
       imagePrefixes.source = await progress.run('Reading source image config', () => readExternalImageUrlPrefixes(hlxClient, daOrg, sourceSiteConfig));
+      imagePrefixes.hlx6.push(...sourceImageUrlPrefixes(sourceSiteConfig));
     } catch (error) {
       if (execute) throw new Error(`Execution requires a readable source site config: ${error.message}`, { cause: error });
       if (!['NoSuchKey', 'AccessDenied'].includes(error.name)) throw error;
@@ -285,9 +300,16 @@ export async function migrateCli(args, {
     if (validTargetContentBusId) report.targetContentBusId = targetContentBusId;
     progress.log(`Target: org=${org}; repo=${hlx6Site}; contentBusId=${report.targetContentBusId || 'unknown (missing or invalid)'}; sourceUrl=${config.content?.source?.url || 'unknown (not configured)'}`);
     progress.log(`Source: org=${daOrg}; repo=${daSite}; contentBusId=${report.sourceContentBusId || 'unknown (not accessible)'}`);
-    report.externalImageUrlPrefixes = [...new Set([...imagePrefixes.source, ...imagePrefixes.target])];
+    // Images under these prefixes stay external references: not uploaded by the migration, and
+    // written to content.source.externalImageUrlPrefixes at cutover so HLX6 keeps them on saves.
+    report.imageUrlPrefixes = {
+      html2md: [...new Set([...imagePrefixes.source, ...imagePrefixes.target])],
+      hlx6: [...new Set(imagePrefixes.hlx6)],
+      decided: keptImagePrefixes,
+    };
+    report.externalImageUrlPrefixes = [...new Set(Object.values(report.imageUrlPrefixes).flat())];
     if (report.externalImageUrlPrefixes.length) {
-      progress.log(`Site config features.html2md.externalImageUrlPrefixes (source: ${JSON.stringify(imagePrefixes.source)}; target: ${JSON.stringify(imagePrefixes.target)}): matching images are kept unchanged, not uploaded`);
+      progress.log(`Kept image prefixes: ${JSON.stringify(report.externalImageUrlPrefixes)} (DA features.html2md: ${JSON.stringify(report.imageUrlPrefixes.html2md)}; HLX6 content.source: ${JSON.stringify(report.imageUrlPrefixes.hlx6)}; --keep-image-prefix: ${JSON.stringify(keptImagePrefixes)}); matching images are not uploaded`);
     }
     const targetEntries = await listSharded(hlxClient, BACKENDS.hlx6.bucket, `${target}/`, {
       concurrency: listingConcurrency, onProgress: progress.onProgress,
@@ -471,6 +493,27 @@ export async function migrateCli(args, {
     };
     report.projectConfig = await progress.run('Checking project config conflicts', () => migrateProjectConfig(configOptions));
     report.warnings.push(...(report.projectConfig.warnings || []));
+    // DAM gate: DAM-hosted images must stay external (kept prefix) or be interned by decision.
+    const damGroups = analyzeDamImages(plan.objects, { org, site: hlx6Site, keptPrefixes: report.externalImageUrlPrefixes });
+    const uncoveredDam = damGroups.filter(({ uncoveredUrls }) => uncoveredUrls);
+    report.damImages = {
+      decision: uncoveredDam.length ? (values['intern-dam-images'] ? 'intern' : 'required') : (damGroups.length ? 'keep' : 'none'),
+      groups: damGroups,
+    };
+    for (const { prefix, urls, uncoveredUrls, sourceKeys } of damGroups) {
+      progress.log(`DAM images: ${prefix}: ${urls} URL(s) on ${sourceKeys} object(s); ${uncoveredUrls ? `${uncoveredUrls} not covered by a kept prefix` : 'kept unchanged'}`);
+    }
+    if (uncoveredDam.length && !values['intern-dam-images']) {
+      const prefixes = uncoveredDam.map(({ prefix }) => prefix);
+      throw new Error(`DAM images found that HLX6 would copy into the media bus (${uncoveredDam.map(({ prefix, uncoveredUrls }) => `${prefix}: ${uncoveredUrls} URL(s)`).join('; ')}). Decide before migrating: keep them as DAM references with ${prefixes.map((prefix) => `--keep-image-prefix ${prefix}`).join(' ')} (added to content.source.externalImageUrlPrefixes at cutover), or copy them into the media bus with --intern-dam-images. See report damImages.`);
+    }
+    if (uncoveredDam.length) {
+      report.warnings.push({
+        id: 'dam-images-interned', severity: 'warning',
+        description: 'DAM images not covered by a kept prefix are copied into the media bus by decision (--intern-dam-images)',
+        count: uncoveredDam.reduce((total, { uncoveredUrls }) => total + uncoveredUrls, 0), items: uncoveredDam,
+      });
+    }
     report.imageErrors = [];
     report.uploadedImageUrls = [];
     report.reusedImageUrls = [];
@@ -514,7 +557,7 @@ export async function migrateCli(args, {
     report.imageErrors = result.imageErrors;
     report.externalPrefixImageUrls = result.externalPrefixImageUrls || [];
     if (report.externalImageUrlPrefixes.length) {
-      const description = `Site config features.html2md.externalImageUrlPrefixes is set (${report.externalImageUrlPrefixes.join(', ')}); matching image URLs are kept unchanged as on DA preview, but HLX6 ignores this setting: source API saves and source-bus previews intern every image except built-in prefixes, so these images may be copied to the media bus on the next save or preview`;
+      const description = `Images matching ${report.externalImageUrlPrefixes.join(', ')} are kept unchanged. HLX6 keeps them on saves and previews only if they are in the target's content.source.externalImageUrlPrefixes; the cutover adds them (re-run bin/cutover.js with --keep-image-prefix when the cutover is skipped)`;
       report.warnings.push({
         id: 'external-image-url-prefixes', severity: 'warning', description,
         count: report.externalPrefixImageUrls.length || report.externalImageUrlPrefixes.length,
@@ -533,7 +576,7 @@ export async function migrateCli(args, {
     if (siteBackends) {
       await runCutover({
         org, site: hlx6Site, token: apiToken, kv: siteBackends, expectedContentBusId: report.targetContentBusId,
-        execute: true, fetchImpl, run: progress.run, log: progress.log, state: report.cutover,
+        externalImageUrlPrefixes: report.externalImageUrlPrefixes, execute: true, fetchImpl, run: progress.run, log: progress.log, state: report.cutover,
       });
     }
   } catch (error) {
