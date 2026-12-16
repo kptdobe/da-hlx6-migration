@@ -1,0 +1,8 @@
+{
+  "calibratedAt": "2026-12-16",
+  "samples": 28,
+  "baseSeconds": 92.88,
+  "perObjectSeconds": 0.0112,
+  "perUploadedImageSeconds": 0.6327,
+  "perReusedImageSeconds": 0.133
+}

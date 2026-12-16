@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { formatDuration, formatEstimate } from './time-estimate.js';
 
 /**
  * Summarizes completed writes, planned/applied URL changes, image errors and retained snapshots.
@@ -58,6 +59,14 @@ export function formatMigrationSummary(report, cwd = process.cwd()) {
     ? `${warnings.length ? `**${plural(warnings.length, 'warning category', 'warning categories')}**` : 'no warnings'}; ${blockers.length ? `**${plural(blockers.length, 'blocker')}**` : 'no blockers'}`
     : 'no warnings or blockers';
   lines.push(`- ${config}; ${issues}.`);
+  if (report.timeEstimate) {
+    const estimate = report.timeEstimate;
+    const images = estimate.images === null ? 'images not counted (inventory only)' : plural(estimate.images, 'image candidate');
+    const basis = `${plural(estimate.objects, 'object')}, ${images}; model from ${plural(estimate.model?.samples || 0, 'run')}`;
+    lines.push(report.dryRun
+      ? `- Estimated execution time: **${formatEstimate(estimate)}** (${basis}).`
+      : `- Execution time: **${formatDuration(elapsed)}** actual vs **${formatEstimate(estimate)}** estimated (${basis}).`);
+  }
   if (report.activityLog) lines.push(`- Activity logs (JSONL): \`${location(report.activityLog.directory)}\`.`);
   if (report.sourceDump) {
     const snapshot = report.sourceSnapshotComplete === false ? 'Partial source snapshot retained locally'

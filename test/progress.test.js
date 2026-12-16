@@ -1,6 +1,7 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createProgress, formatMigrationSummary, formatPostMigrationSteps } from '../src/progress.js';
+import { calibrationSample, estimateExecution, fitModel } from '../src/time-estimate.js';
 
 it('formats the final execution summary with exact write counts and a local snapshot path', () => {
   const statuses = Array.from({ length: 29 }, (_, index) => ({ key: `file-${index}`, status: index < 27 ? 'overwrite' : 'planned' }));
@@ -69,6 +70,40 @@ it('formats listing-only dry-run results without claiming writes or uploads', ()
   assert.match(summary, /0 target objects/);
   assert.match(summary, /No content writes or image uploads/);
   assert.doesNotMatch(summary, /Migration succeeded|objects written/);
+});
+
+it('prints the execution time estimate after a dry run and estimate vs actual after execution', () => {
+  const model = {
+    calibratedAt: '2026-12-16', samples: 5, baseSeconds: 60, perObjectSeconds: 0.01, perUploadedImageSeconds: 1, perReusedImageSeconds: 0.1,
+  };
+  const timeEstimate = estimateExecution({ objects: 2000, images: 600 }, model);
+  assert.deepEqual([timeEstimate.lowSeconds, timeEstimate.highSeconds], [140, 680]);
+  const base = {
+    validation: 'full', startedAt: '2026-10-12T00:00:00.000Z', finishedAt: '2026-10-12T00:05:00.000Z',
+    objects: 2000, warnings: [], blockers: [], timeEstimate,
+  };
+  assert.match(formatMigrationSummary({ ...base, dryRun: true }), /Estimated execution time: \*\*2 min–11 min\*\* \(2,000 objects, 600 image candidates; model from 5 runs\)/);
+  assert.match(formatMigrationSummary({ ...base, dryRun: false, results: [] }), /Execution time: \*\*5 min\*\* actual vs \*\*2 min–11 min\*\* estimated/);
+  const inventory = formatMigrationSummary({
+    ...base, dryRun: true, validation: 'inventory', timeEstimate: estimateExecution({ objects: 2000 }, model),
+  });
+  assert.match(inventory, /Estimated execution time: \*\*~80 s\*\* \(2,000 objects, images not counted \(inventory only\)/);
+});
+
+it('refits the time model from execution reports, ignoring dry runs and blocked runs', () => {
+  const truth = { baseSeconds: 50, perObjectSeconds: 0.02, perUploadedImageSeconds: 0.5, perReusedImageSeconds: 0.1 };
+  const reports = [[100, 0, 0], [1000, 10, 50], [5000, 200, 20], [20000, 30, 900], [400, 80, 5]].map(([objects, uploaded, reused]) => ({
+    dryRun: false, blockers: [], startedAt: '2026-10-12T00:00:00.000Z',
+    finishedAt: new Date(Date.parse('2026-10-12T00:00:00.000Z') + 1000 * (truth.baseSeconds + truth.perObjectSeconds * objects
+      + truth.perUploadedImageSeconds * uploaded + truth.perReusedImageSeconds * reused)).toISOString(),
+    sourceObjects: objects, uploadedImageUrls: Array(uploaded).fill('u'), reusedImageUrls: Array(reused).fill('r'),
+  }));
+  reports.push({ ...reports[0], dryRun: true }, { ...reports[1], blockers: ['x'] });
+  const samples = reports.map(calibrationSample).filter(Boolean);
+  assert.equal(samples.length, 5);
+  const fitted = fitModel(samples);
+  Object.entries(truth).forEach(([name, value]) => assert.ok(Math.abs(fitted[name] - value) < 1e-3 * Math.max(1, value), name));
+  assert.equal(fitted.samples, 5);
 });
 
 it('prints scope summaries, throttles item output, and always prints completion', () => {

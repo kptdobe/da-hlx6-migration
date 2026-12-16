@@ -16,6 +16,7 @@ import { readOnlyClient, readOnlyFetch } from './production-dry-run.js';
 import { normalizeIgnoredFolders, selectMigrationEntries } from './migration-selection.js';
 import { createAwsAuth } from './aws-auth.js';
 import { createMigrationLog } from './migration-log.js';
+import { estimateExecution } from './time-estimate.js';
 import { createDaTokenProvider } from './auth.js';
 import { writeJsonFile } from './json-stream.js';
 import {
@@ -594,6 +595,13 @@ export async function migrateCli(args, {
       });
     }
     report.finishedAt = new Date().toISOString();
+    if (Number.isFinite(report.sourceObjects)) {
+      try {
+        report.timeEstimate = estimateExecution({ objects: report.sourceObjects, images: report.imageUrls?.length });
+      } catch (error) {
+        progress.log(`Time estimate unavailable: ${error.message}`);
+      }
+    }
     try {
       await writeJsonFile(reportFile, report).catch((error) => {
         progress.onProgress({ phase: 'Saving migration report', status: 'failed', error: error.message, stack: error.stack });

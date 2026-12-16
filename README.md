@@ -103,6 +103,23 @@ categories, warnings, blockers, skipped checks and resolved bus IDs.
 Reports are owner-only JSON files under `analysis/<source-org>/<source-site>/`; `-o` selects a new path.
 Every generated output belongs under an `analysis/<org>/<site>/` folder.
 
+### Execution time estimate
+
+Every report includes `timeEstimate` and its summary prints it: after a dry run as
+`Estimated execution time`, after an execution as actual vs estimated. It estimates the wall-clock
+time of `--refresh-source -x` (including sign-in and cutover) with a linear model:
+`base + perObject × objects + perImage × images`. Dry runs cannot tell which images the
+media bus already holds, so the range spans all images reused (low) to all uploaded (high).
+Inventory-only dry runs do not count images, so their estimate is a lower bound.
+
+Coefficients live in `src/time-estimate-model.json`. After real migrations, refit them on
+every successful execution report under `analysis/`:
+
+```bash
+node bin/calibrate-estimate.js           # print current vs refitted model error
+node bin/calibrate-estimate.js --write   # save the refitted model
+```
+
 ### DAM images
 
 Sites often reference images on a DAM (e.g. a legacy AEM `https://www.example.com/content/dam/...`).

@@ -15,6 +15,11 @@ When the user asks for a migration (including "full migration" or "migrate and c
 - If the run is blocked or the cutover fails, diagnose it from the report and activity log, then report to the user. After fixing the cause, re-run only the failed part (e.g. `node bin/cutover.js <target> -x --content-bus-id <targetContentBusId>`).
 - After success, report the outcome: objects written, config state, `DA_SITE_BACKENDS` value.
 
+## Time estimates
+
+- Every dry-run report to the user must include the estimated execution time printed in the summary (`Estimated execution time: ...`, also `timeEstimate` in the JSON report).
+- After every real execution (`-x`), compare the summary's actual vs estimated time, then recalibrate: `node bin/calibrate-estimate.js`. If the refitted model's median error is not worse, save it with `--write` and commit `src/time-estimate-model.json`.
+
 Applies to every `bin/migrate.js` run: dry runs, full validation and real executions (`-x`).
 
 - Do not redirect, pipe, `tee` or otherwise capture console output to a file (no `> file`, `2>&1 | tee`, `| tail`, etc.). Let the command print to the terminal as-is.
