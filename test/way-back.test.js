@@ -272,6 +272,73 @@ it('exports edited source including hidden folders and accepts only real tombsto
   assert.ok(fetched.includes('/.trash/old-trash.html/.history'));
 });
 
+it('continues past an invalid trash folder and records it outside the restore documents', async (t) => {
+  const dir = path.join(await directory(t), 'export');
+  const refused = '/.trash/old--2026-08-11/';
+  const reason = '[admin] Invalid folder path';
+  const folder = (name) => ({ name, 'content-type': 'application/folder' });
+  const document = (name) => ({ name, 'last-modified': NOW, 'content-type': 'text/html', 'doc-id': GUID });
+  const fetchImpl = async (url, { method }) => {
+    assert.equal(method, 'GET');
+    const file = new URL(url).pathname.slice('/sample/sites/source/source'.length);
+    if (file === '/') return Response.json([document('edit.html')]);
+    if (file === '/edit.html') return new Response('<p>Edit</p>', { headers: { 'content-type': 'text/html', 'x-doc-id': GUID } });
+    if (file === '/.trash/') return Response.json([folder('old--2026-08-11/'), folder('recent/')]);
+    if (file === refused) return new Response('', { status: 400, headers: { 'x-error': reason } });
+    if (file === '/.trash/recent/') return Response.json([document('gone.html')]);
+    if (file === '/.trash/recent/gone.html') return new Response('<p>Old</p>', {
+      headers: { 'content-type': 'text/html', 'x-doc-id': GUID, 'x-doc-path': '/gone.html' },
+    });
+    if (file === '/gone.html') return new Response(null, { status: 404 });
+    assert.fail(`Unexpected ${file}`);
+  };
+  const manifest = await exportWayBack({ dir, source: SOURCE, target: TARGET, since: SINCE, fetchImpl, intervalMs: 0 });
+  assert.deepEqual(manifest.documents.map(({ path: file, change }) => [file, change]), [
+    ['/edit.html', 'upsert'], ['/gone.html', 'deleted'],
+  ]);
+  assert.deepEqual(manifest.uncheckedFolders, [{ path: refused, status: 400, reason }]);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8')), manifest);
+});
+
+it('records a refused explicit parent once and still exports other requested files', async (t) => {
+  const dir = path.join(await directory(t), 'export');
+  const calls = [];
+  const refused = '/old--folder/';
+  const reason = '[admin] Invalid folder path';
+  const fetchImpl = async (url) => {
+    const file = new URL(url).pathname.slice('/sample/sites/source/source'.length);
+    calls.push(file);
+    if (file === refused) return new Response('', { status: 400, headers: { 'x-error': reason } });
+    if (file === '/') return Response.json([{ name: 'valid.html', 'content-type': 'text/html', 'doc-id': GUID }]);
+    if (file === '/valid.html') return new Response('<p>Edit</p>', { headers: { 'content-type': 'text/html', 'x-doc-id': GUID } });
+    assert.fail(`Unexpected ${file}`);
+  };
+  const manifest = await exportWayBack({
+    dir, source: SOURCE, target: TARGET, since: SINCE, fetchImpl, intervalMs: 0,
+    files: [`${refused}a.html`, '/valid.html', `${refused}b.html`],
+  });
+  assert.deepEqual(calls, [refused, '/', '/valid.html']);
+  assert.deepEqual(manifest.documents.map((row) => row.path), ['/valid.html']);
+  assert.deepEqual(manifest.uncheckedFolders, [{ path: refused, status: 400, reason }]);
+});
+
+it('still stops without a manifest on other HTTP errors', async (t) => {
+  const errors = [
+    { status: 400, reason: '[admin] Bad request' },
+    { status: 403, reason: '[admin] Invalid folder path' },
+    { status: 429, reason: '[admin] Invalid folder path' },
+    { status: 500, reason: '[admin] Invalid folder path' },
+  ];
+  for (const { status, reason } of errors) {
+    const dir = path.join(await directory(t), 'export');
+    const fetchImpl = async (url) => (url.endsWith('/source/')
+      ? Response.json([{ name: 'folder/', 'content-type': 'application/folder' }])
+      : new Response('', { status, headers: { 'x-error': reason } }));
+    await assert.rejects(exportWayBack({ dir, source: SOURCE, target: TARGET, since: SINCE, fetchImpl, intervalMs: 0 }), new RegExp(`HTTP ${status}`));
+    await assert.rejects(fs.access(path.join(dir, 'manifest.json')), { code: 'ENOENT' });
+  }
+});
+
 it('does not export bytes from a different source key after the API normalizes the URL', async (t) => {
   const dir = path.join(await directory(t), 'export');
   const fetchImpl = async (url) => (url.endsWith('/source/')
