@@ -537,6 +537,14 @@ describe('image URL handling', () => {
     assert.match(result, /src="\.\/media_existing\.png"/);
     assert.match(result, /src="\.\/media_external\.jpg"/);
   });
+  it('keeps the image size of a replacement in src and srcset', () => {
+    const result = rewriteImageUrls(html, new Map([
+      ['https://content.da.live/kptdobe/sample/images/a.jpg', './media_a.jpg#width=2048&height=1434'],
+    ]), 'kptdobe', 'sample');
+    assert.match(result, /src="\.\/media_a\.jpg#width=2048&amp;height=1434"/);
+    assert.match(result, /srcset="\.\/media_a\.jpg#width=2048&amp;height=1434 1x, /);
+    assert.deepEqual(collectExternalImageUrls(result, 'kptdobe', 'sample'), ['https://images.example/external.jpg']);
+  });
   it('keeps images matching the site externalImageUrlPrefixes even when a replacement exists', () => {
     const prefixes = ['https://images.example/'];
     assert.deepEqual(collectExternalImageUrls(html, 'kptdobe', 'sample', prefixes),

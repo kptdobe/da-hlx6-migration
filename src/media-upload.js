@@ -78,8 +78,10 @@ export async function uploadImage(imageUrl, {
         throw new Error(`Existing media length mismatch (${existing.contentLength} stored, ${imageBytes.length} expected): s3://${MEDIA_BUS}/${key}`);
       }
       const filename = `media_${hash}.${extension}`;
+      const { width, height } = existing.metadata;
+      const size = width && height ? `#width=${width}&height=${height}` : '';
       return {
-        relativeUrl: `./${filename}`,
+        relativeUrl: `./${filename}${size}`,
         uri: `https://main--${scope.hlx6Site}--${scope.org}.aem.page/${filename}`,
         contentType: storedType,
         bytes: imageBytes.length,
@@ -102,12 +104,13 @@ export async function uploadImage(imageUrl, {
     }
     const result = await uploadResponse.json();
     if (!result.uri) throw new Error(`Media API response has no uri: ${imageUrl}`);
-    const filename = new URL(result.uri).pathname.split('/').at(-1);
+    const { pathname, hash: size } = new URL(result.uri);
+    const filename = pathname.split('/').at(-1);
     if (!/^media_[a-z0-9]+\.[a-z0-9]+$/i.test(filename)) {
       throw new Error(`Unexpected media API URI: ${result.uri}`);
     }
     return {
-      relativeUrl: `./${filename}`,
+      relativeUrl: `./${filename}${size}`,
       uri: result.uri,
       contentType,
       bytes: imageBytes.length,
