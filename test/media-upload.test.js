@@ -41,6 +41,19 @@ describe('uploadImage', () => {
     assert.equal(requests[1].options.headers['content-type'], 'image/jpeg');
   });
 
+  it('keeps the image size the media API returns', async () => {
+    let calls = 0;
+    const result = await uploadImage('https://images.example/a.jpg', {
+      ...mediaOptions,
+      apiUrl: 'https://api.aem.live/org/sites/target/media/',
+      mediaToken: 'test-token',
+      fetchImpl: async () => (++calls === 1
+        ? response()
+        : response({ json: { uri: 'https://main--target--org.aem.page/media_abc123.jpg#width=2048&height=1434' } })),
+    });
+    assert.equal(result.relativeUrl, './media_abc123.jpg#width=2048&height=1434');
+  });
+
   it('uses the DA read token only for content.da.live images', async () => {
     const requests = [];
     const fetchImpl = async (url, options = {}) => {
@@ -144,6 +157,24 @@ describe('uploadImage', () => {
     assert.equal(result.reused, true);
     assert.equal(result.relativeUrl, `./media_${mediaHash(body)}.jpg`);
     assert.equal(result.bytes, body.length);
+  });
+
+  it('adds the stored image size to reused media, only when both values are known', async () => {
+    const body = Buffer.from('image');
+    for (const [Metadata, size] of [
+      [{ width: '2048', height: '1434' }, '#width=2048&height=1434'],
+      [{ width: '2048' }, ''],
+      [undefined, ''],
+    ]) {
+      const result = await uploadImage('https://content.da.live/org/source/photo.jpg', {
+        scope, mediaToken: 'token', apiUrl: 'https://api.aem.live/org/sites/target/media/',
+        sourceImage: { body, contentType: 'image/jpeg' },
+        client: { async send() { return { ContentType: 'image/jpeg', ContentLength: body.length, Metadata }; } },
+        fetchImpl: () => { throw new Error('Existing media must not be fetched or uploaded'); },
+      });
+      assert.equal(result.reused, true);
+      assert.equal(result.relativeUrl, `./media_${mediaHash(body)}.jpg${size}`);
+    }
   });
 
   it('coalesces concurrent aliases into one lookup and one upload on a 404', async () => {
