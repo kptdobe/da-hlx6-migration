@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { exportWayBack, restoreWayBack } from '../src/way-back.js';
 import { convertSource } from '../src/way-back-content.js';
+import { writeDump } from '../src/dump.js';
 
 const SOURCE = 'sample/source';
 const TARGET = 'sample/target';
@@ -94,7 +95,7 @@ async function bundle(t, documents, options = {}) {
 const run = (dir, remote, options = {}) => restoreWayBack({
   dir, target: TARGET, fetchImpl: remote.fetchImpl, intervalMs: 0, ...options,
 });
-const apply = (dir, remote, options) => run(dir, remote, { execute: true, legacyReady: true, ...options });
+const apply = (dir, remote, options) => run(dir, remote, { execute: true, legacyReady: true, creates: true, ...options });
 
 it('dry run reports what would change, ignores identical files, and never calls a mutation', async (t) => {
   const remote = legacy({ '/same.html': entry('same'), '/newer.html': entry('author edit', NOW) });
@@ -102,7 +103,7 @@ it('dry run reports what would change, ignores identical files, and never calls 
     { file: '/new.html', body: 'new' }, { file: '/same.html', body: 'same' },
     { file: '/newer.html', body: 'old' }, { file: '/removed.html', change: 'deleted' },
   ]);
-  assert.deepEqual((await run(dir, remote)).map(({ status }) => status), ['write', 'unchanged', 'conflict', 'skip-delete']);
+  assert.deepEqual((await run(dir, remote)).map(({ status }) => status), ['create', 'unchanged', 'conflict', 'skip-delete']);
   assert.ok(remote.calls.every(({ method }) => method === 'GET'));
   await assert.rejects(run(dir, remote, { execute: true }), /legacy-ready/);
 });
@@ -151,9 +152,18 @@ it('does not overwrite an unversionable asset or delete without the extra flag',
     { file: '/old.html', change: 'deleted' },
   ]);
   assert.deepEqual((await apply(dir, remote)).map(({ status }) => status), ['refused', 'skip-delete']);
-  assert.deepEqual((await apply(dir, remote, { deletes: true })).map(({ status }) => status), ['refused', 'deleted']);
+  assert.deepEqual((await apply(dir, remote, { deletes: true })).map(({ status }) => status), ['refused', 'refused']);
+  const deletion = await bundle(t, [{ file: '/old.html', change: 'deleted' }]);
+  assert.deepEqual((await apply(deletion, remote, { deletes: true })).map(({ status }) => status), ['deleted']);
   assert.ok(!remote.files.has('/old.html'));
   assert.equal(remote.files.get('/art.svg').bytes.toString(), '<svg/>');
+});
+
+it('requires approval of new paths because DA may have deleted them during the switch', async (t) => {
+  const remote = legacy();
+  const dir = await bundle(t, [{ file: '/maybe-deleted.html', body: 'new' }]);
+  assert.deepEqual((await apply(dir, remote, { creates: false })).map(({ status }) => status), ['refused']);
+  assert.ok(remote.calls.every(({ method }) => method === 'GET'));
 });
 
 it('halts at 429, and resumes without redoing a confirmed write or snapshot', async (t) => {
@@ -169,6 +179,26 @@ it('halts at 429, and resumes without redoing a confirmed write or snapshot', as
   assert.deepEqual((await apply(dir, remote)).map(({ status }) => status), ['unchanged', 'written', 'written']);
   assert.equal(remote.calls.filter(({ method, file }) => method === 'PUT' && file === '/first.html').length, 1);
   assert.equal(remote.calls.filter(({ method, route }) => method === 'POST' && route === 'versionsource').length, 1);
+});
+
+it('does not recreate a missing document after a previous confirmed write', async (t) => {
+  const remote = legacy();
+  const dir = await bundle(t, [{ file: '/created.html', body: 'new' }]);
+  assert.equal((await apply(dir, remote))[0].status, 'written');
+  remote.files.delete('/created.html');
+  assert.equal((await apply(dir, remote))[0].status, 'conflict');
+  assert.equal(remote.calls.filter(({ method }) => method === 'PUT').length, 1);
+});
+
+it('stops if DA accepts a write but the stored bytes differ', async (t) => {
+  const remote = legacy({}, {
+    onRequest: ({ method, file, files }) => {
+      if (method === 'GET' && files.has(file)) files.get(file).bytes = text('not the requested content');
+    },
+  });
+  const dir = await bundle(t, [{ file: '/created.html', body: 'new' }]);
+  await assert.rejects(apply(dir, remote), /read-back differed/);
+  await assert.rejects(fs.access(path.join(dir, 'force-preview.json')), { code: 'ENOENT' });
 });
 
 it('refuses ambiguous destinations and corrupt bundle content before the first request', async (t) => {
@@ -196,12 +226,24 @@ it('keeps markup and picture candidates, maps same-site links, and preserves JSO
   assert.deepEqual(convertSource(Buffer.from([0, 128, 255]), 'image/png', options), Buffer.from([0, 128, 255]));
 });
 
+it('keeps image dimensions when reusing an original and restores JSON image and folder URLs', () => {
+  const media = `https://main--source--sample.aem.page/${MEDIA}`;
+  const original = 'https://content.da.live/sample/target/.assets/photo.png';
+  const options = { source: SOURCE, target: TARGET, imageMappings: [{ url: original, mediaUrl: media }] };
+  const html = `<p><img src="./${MEDIA}#width=4&amp;height=6"></p>`;
+  assert.equal(convertSource(text(html), 'text/html', options).toString(), `<p><img src="${original}#width=4&amp;height=6"></p>`);
+  const sheet = JSON.stringify({ folder: 'https://api.aem.live/sample/sites/source/source/docs/', image: `./${MEDIA}?width=30` });
+  assert.deepEqual(JSON.parse(convertSource(text(sheet), 'application/json', options)), {
+    folder: 'https://admin.da.live/list/sample/target/docs/', image: `${media}?width=30`,
+  });
+});
+
 it('exports edited source including hidden folders and accepts only real tombstones as deletions', async (t) => {
   const dir = path.join(await directory(t), 'export');
-  const list = (name, date = NOW) => ({ name, 'last-modified': date, 'content-type': 'text/html' });
+  const list = (name, date = NOW) => ({ name, 'last-modified': date, 'content-type': 'text/html', 'doc-id': GUID });
   const folder = (name) => ({ name, 'content-type': 'application/folder' });
   const listing = {
-    '/': [list('edit.html'), list('unchanged.html', OLD), folder('.assets/'), folder('.trash/')],
+    '/': [list('edit.html'), list('copy.html', OLD), list('unchanged.html', OLD), folder('.assets/'), folder('.trash/')],
     '/.assets/': [list('hidden.html')],
     '/.trash/': [list('gone.html'), list('recreated.html'), list('old-trash.html', OLD)],
   };
@@ -213,16 +255,45 @@ it('exports edited source including hidden folders and accepts only real tombsto
     const file = x.pathname.slice(`/sample/sites/source/source`.length);
     fetched.push(file);
     if (listing[file]) return Response.json(listing[file]);
-    if (file === '/gone.html') return new Response(null, { status: 404 });
-    const original = { '/.trash/gone.html': '/gone.html', '/.trash/recreated.html': '/recreated.html' }[file];
+    if (file === '/copy.html/.history') return Response.json({ entries: [{ operation: 'copy', timestamp: Date.parse(NOW) }] });
+    if (file === '/unchanged.html/.history') return Response.json({ entries: [] });
+    if (file === '/.trash/old-trash.html/.history') return Response.json({ entries: [{ operation: 'trash', timestamp: Date.parse(NOW) }] });
+    if (['/gone.html', '/old-trash.html'].includes(file)) return new Response(null, { status: 404 });
+    const original = { '/.trash/gone.html': '/gone.html', '/.trash/recreated.html': '/recreated.html', '/.trash/old-trash.html': '/old-trash.html' }[file];
     return new Response('<p>Hello</p>', { headers: {
-      'content-type': 'text/html', 'last-modified': NOW, ...(original && { 'x-doc-path': original }),
+      'content-type': 'text/html', 'last-modified': NOW, 'x-doc-id': GUID, ...(original && { 'x-doc-path': original }),
     } });
   };
   const manifest = await exportWayBack({ dir, source: SOURCE, target: TARGET, since: SINCE, fetchImpl, intervalMs: 0 });
   assert.deepEqual(manifest.documents.map(({ path: file, change }) => [file, change]), [
-    ['/.assets/hidden.html', 'upsert'], ['/edit.html', 'upsert'], ['/gone.html', 'deleted'],
+    ['/.assets/hidden.html', 'upsert'], ['/copy.html', 'upsert'], ['/edit.html', 'upsert'], ['/gone.html', 'deleted'], ['/old-trash.html', 'deleted'],
   ]);
   assert.ok(!fetched.includes('/unchanged.html'));
-  assert.ok(!fetched.includes('/.trash/old-trash.html'));
+  assert.ok(fetched.includes('/.trash/old-trash.html/.history'));
+});
+
+it('does not export bytes from a different source key after the API normalizes the URL', async (t) => {
+  const dir = path.join(await directory(t), 'export');
+  const fetchImpl = async (url) => (url.endsWith('/source/')
+    ? Response.json([{ name: 'a_b.html', 'content-type': 'text/html', 'doc-id': GUID }])
+    : new Response('wrong file', { headers: { 'x-doc-id': 'different', 'content-type': 'text/html' } }));
+  await assert.rejects(exportWayBack({ dir, source: SOURCE, target: TARGET, since: SINCE, files: ['/a_b.html'], fetchImpl, intervalMs: 0 }), /document ID.*snapshot/i);
+  await assert.rejects(fs.access(path.join(dir, 'manifest.json')), { code: 'ENOENT' });
+});
+
+it('requires a matching Helix 6 dump and refuses structured documents instead of writing them as sheets', async (t) => {
+  const tmp = await directory(t);
+  const snapshot = path.join(tmp, 'snapshot');
+  const body = Buffer.from('{"metadata":{"schemaName":"test"},"data":{"name":"Example"}}');
+  const entry = { key: `${SOURCE}/form.json`, rel: '/form.json', kind: 'sheet', contentType: 'application/json', body };
+  const options = { source: SOURCE, target: TARGET, since: SINCE, files: ['/form.json'], snapshot };
+  await writeDump(snapshot, [entry], { snapshotMetadata: { backend: 'da', org: 'sample', site: 'source' } });
+  await assert.rejects(exportWayBack({ ...options, dir: path.join(tmp, 'wrong') }), /not a Helix 6 dump/);
+  await writeDump(snapshot, [entry], { snapshotMetadata: { backend: 'hlx6', org: 'sample', site: 'source' } });
+  const dir = path.join(tmp, 'right');
+  const out = await exportWayBack({ ...options, dir });
+  assert.equal(out.documents[0].change, 'refused');
+  const remote = legacy();
+  assert.deepEqual((await apply(dir, remote)).map(({ status }) => status), ['refused']);
+  assert.ok(remote.calls.every(({ method }) => method === 'GET'));
 });

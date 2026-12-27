@@ -495,6 +495,79 @@ Treat these diagnostics as confidential site data. Unavailable source objects
 still fail normally. Dump/compare reports count active and archived audit
 records on both backends; subtract reported skipped records from DA totals.
 
+## Roll back to DA
+
+Stop authoring and drain editor saves before the export. Keep both stores frozen until the
+restore and preview checks are done. Set `--since` to the time the site switched to Helix 6,
+including its timezone.
+
+```bash
+mkdir -p analysis/example/site
+node bin/way-back.js export example/site example/site \
+  --since 2026-10-11T19:00:00Z --out analysis/example/site/way-back
+```
+
+The export reads saves that weren't previewed, including files in hidden folders. It checks
+the history of pages and sheets whose dates predate the switch, because copies can keep the
+original date. Let the Helix 6 activity log catch up before exporting. The tool lists trash
+entries only if the original path no longer exists. Purged trash, inaccessible paths and old
+dates on binary copies can leave out changes. `--path /file.html` (repeatable) exports known
+files regardless of date. If the source API normalizes a name to another file, the tool refuses
+to use those bytes. Use a complete local `bin/dump.js -b hlx6` dump with `--snapshot <dump-dir>`
+for exact keys. `--path` and `--snapshot` export current files only, without deletions.
+
+The forward tool now keeps paths unchanged. To undo renames from an earlier migration, pass
+`--map paths.json` with source paths as keys and original DA paths as values. Use decoded,
+site-relative names such as `{ "/new-name.html": "/original name.html" }`. The restore encodes
+names for DA and refuses paths that resolve to the same name. `--prefix /rehearsal` puts a test
+restore under one DA folder. The manifest binds the export to one exact destination site.
+
+HTML, sheets and SVG keep their content apart from URL changes. Relative `media_` links become
+absolute URLs on the source site's `aem.page` host. In an in-place rollback, keep the same
+content bus ID: Helix 5 can then use the same site's media hashes. `--image-report` can reuse an
+unambiguous original DA image address from the forward report; `--media-base` sets a different
+HTTPS media origin. A test restore to another site needs access to the source site's images.
+Review any `about:error` warnings; the export can't recover an image whose address was lost.
+
+Before restoring, have ops restore `content.source` to DA, set `DA_SITE_BACKENDS` to `da`,
+disable `HLX6_DUAL_WRITES` for the site, wait for routing to settle, and keep all other writers
+stopped. Have authors clear the cached `hlx6-upgrade` decision and reload before reopening
+authoring. The restore checks for DA's legacy response headers. The Helix 6 bridge also rejects
+the DA-specific GUID on source writes. DA's native routing alone cannot prove dual writes are
+off. `--legacy-ready` confirms these checks and the freeze; it does not change routing.
+
+```bash
+node bin/way-back.js restore example/site analysis/example/site/way-back
+node bin/way-back.js restore example/site analysis/example/site/way-back -x --legacy-ready
+```
+
+Review the dry run before adding `-x`. The restore skips files that already contain the export
+bytes. It refuses to replace a file changed in DA since the switch. Before replacing a page or
+sheet it creates and reads back a labelled DA version, then writes with the file's ETag. An
+absent path could be new or could have been deleted in DA. Check the dry run's `create` paths
+against the cutover inventory; add `--create` only after confirming them. DA doesn't version SVG
+and other binaries, so the tool can create them but won't replace them. Structured Content
+schemas and forms need a separate format conversion and are refused.
+
+Review deletions separately, including both paths of a rename. Add `--delete` to include the
+exported trash entries. Deletion runs last and stops on conflicts or refusals. The tool only
+deletes individual pages and sheets, after making a labelled version. **Keep the freeze in
+place:** DA does not enforce the client's ETag on version creation or deletion, and a concurrent
+delete can turn a source update into a create. The restore cannot make those operations atomic.
+
+The tool reads back every changed path, writes `restore.jsonl`, and stops on HTTP 429. Wait
+for `Retry-After` and rerun the same command; don't change the bundle between runs. Ctrl-C
+stops after the current file. If a version was made but its verification did not finish, review
+the journal and the DA version before trying that path again. If a process was killed and left
+`.restore.lock`, remove the lock only after confirming no restore is running.
+
+When the run finishes, `force-preview.json` lists changed delivery paths for `forceUpdate` and
+lists removed paths separately. Review conflicts and refusals even if this file exists. The tool
+does not change config, preview, publish, or take down removed pages. It restores current
+content, not Helix 6 versions, authors, dates, or activity history. Writes use the current DA
+session from `~/.aem/da-token.json`. The tool neither prints nor refreshes the token. Keep the
+export and its logs in the ignored `analysis/` tree.
+
 ## Experimental browser UI
 
 ```bash

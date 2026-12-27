@@ -53,7 +53,10 @@ const entries = await scanSite({
   concurrency: Number(values.concurrency),
   onProgress: progress.onProgress,
 });
-await progress.run('Saving dump', () => writeDump(outDir, entries, { onProgress: progress.onProgress }));
+await progress.run('Saving dump', () => writeDump(outDir, entries, {
+  onProgress: progress.onProgress,
+  ...(!values['no-bodies'] && { snapshotMetadata: { backend, org, site } }),
+}));
 progress.close();
 
 const kinds = {};
