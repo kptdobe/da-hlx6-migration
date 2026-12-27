@@ -2,11 +2,13 @@
 import fs from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { readDaSession } from '../src/auth.js';
+import { createClient } from '../src/storage.js';
+import { paceTransport } from '../src/way-back-storage.js';
 import { exportWayBack, restoreWayBack } from '../src/way-back.js';
 
 const USAGE = `Usage:
   node bin/way-back.js export <org/source> <org/target> --since <ISO time> --out <new directory>
-    [--path <file> ...] [--snapshot <dump directory>] [--map <json>] [--image-report <json>]
+    [--path <file> ...] [--s3 [--rate <1–5>]|--snapshot <dump directory>] [--map <json>] [--image-report <json>]
     [--media-base <https origin>] [--prefix <DA folder>]
   node bin/way-back.js restore <org/target> <export directory> [-x --legacy-ready] [--create] [--delete]
 
@@ -33,17 +35,34 @@ try {
         since: { type: 'string' }, out: { type: 'string', short: 'o' }, path: { type: 'string', multiple: true },
         snapshot: { type: 'string' }, map: { type: 'string' }, 'image-report': { type: 'string' },
         'media-base': { type: 'string' }, prefix: { type: 'string' },
+        s3: { type: 'boolean' }, rate: { type: 'string' },
       },
     });
     if (!source || !target || rest.length || !values.out || !values.since) throw new Error(USAGE);
-    const manifest = await exportWayBack({
-      dir: values.out, source, target, since: values.since, files: values.path,
-      snapshot: values.snapshot, prefix: values.prefix, mediaBase: values['media-base'],
-      pathMap: values.map ? await readJson(values.map) : {},
-      imageMappings: values['image-report'] ? (await readJson(values['image-report'])).imageMappings : [],
-      token: values.snapshot ? undefined : await token(), log: printing,
-    });
-    console.log(`Exported ${manifest.documents.length} records to ${values.out}`);
+    if (values.s3 && values.snapshot) throw new Error('Choose either --s3 or --snapshot');
+    const rate = Number(values.rate ?? 5);
+    if ((values.rate && !values.s3) || !Number.isInteger(rate) || rate < 1 || rate > 5) {
+      throw new Error('--rate requires --s3 and a whole number from 1 to 5');
+    }
+    const storage = values.s3 ? createClient('hlx6', { maxAttempts: 1 }) : null;
+    if (storage) paceTransport(storage.config.requestHandler, 1000 / rate);
+    const started = performance.now();
+    try {
+      const manifest = await exportWayBack({
+        dir: values.out, source, target, since: values.since, files: values.path,
+        snapshot: values.snapshot, prefix: values.prefix, mediaBase: values['media-base'], storage,
+        ...(storage && { intervalMs: 0 }),
+        onStorageProgress({ completed, total }) {
+          if (!completed || completed === total || completed % 100 === 0) console.log(`Source storage reads: ${completed}/${total}`);
+        },
+        pathMap: values.map ? await readJson(values.map) : {},
+        imageMappings: values['image-report'] ? (await readJson(values['image-report'])).imageMappings : [],
+        token: storage || values.snapshot ? undefined : await token(), log: printing,
+      });
+      console.log(`Exported ${manifest.documents.length} records in ${((performance.now() - started) / 1000).toFixed(1)} s to ${values.out}`);
+    } finally {
+      storage?.destroy();
+    }
   } else if (command === 'restore') {
     const { values, positionals: [target, dir, ...rest] } = parseArgs({
       args, allowPositionals: true, options: {

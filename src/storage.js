@@ -171,7 +171,7 @@ export function createClient(backend, opts = {}) {
       credentials: opts.credentials || fromNodeProviderChain({ ignoreCache: true }),
       region: opts.region || BACKENDS.hlx6.region,
       retryMode: opts.retryMode || 'standard',
-      maxAttempts: 5,
+      maxAttempts: opts.maxAttempts ?? 5,
       requestHandler: httpHandler(),
     });
   }
@@ -200,6 +200,9 @@ export async function listAll(client, bucket, prefix, { onProgress = () => {} } 
       });
       onProgress({ phase: `Listing s3://${bucket}/${prefix}`, completed: objects.length, key: o.Key, size: o.Size, status: 'listed' });
     });
+    if (resp.IsTruncated && (!resp.NextContinuationToken || resp.NextContinuationToken === ContinuationToken)) {
+      throw new Error('Truncated listing did not advance the continuation token');
+    }
     ContinuationToken = resp.IsTruncated ? resp.NextContinuationToken : undefined;
     pages += 1;
     onProgress({

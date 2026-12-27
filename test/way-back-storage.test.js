@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { exportWayBack } from '../src/way-back.js';
-import { paceReads } from '../src/way-back-storage.js';
+import { paceReads, paceTransport } from '../src/way-back-storage.js';
 
 const SOURCE = 'sample/source';
 const TARGET = 'sample/target';
@@ -85,10 +88,39 @@ it('reads an explicitly requested older file and does not include deletions', as
   assert.deepEqual(store.calls.filter(({ key }) => key !== undefined).map(({ key }) => key), [`${PREFIX}old.html`]);
 });
 
+it('refuses writes and deletions that alias an unchanged DA destination', async (t) => {
+  const live = row('/section/page.html', OLD);
+  const writes = storage([[live, row('/Section/page.html', NOW)]]);
+  await assert.rejects(run(await directory(t), writes), /aliases.*section\/page\.html/i);
+  const deletes = storage([[live, row('/.trash/upper.html', NOW, { 'doc-path': '/Section/page.html' })]]);
+  await assert.rejects(run(await directory(t), deletes), /aliases.*section\/page\.html/i);
+});
+
+it('requires a map for an exact source key that DA may already have encoded', async (t) => {
+  const store = storage([[row('/annual%20report.html', NOW)]]);
+  await assert.rejects(run(await directory(t), store), /percent.*--map/i);
+  const manifest = await run(await directory(t), store, { pathMap: { '/annual%20report.html': '/annual report.html' } });
+  assert.equal(manifest.documents[0].targetPath, '/annual report.html');
+});
+
+it('does not treat an empty prefix as an export or an unidentifiable trash object as a deletion', async (t) => {
+  await assert.rejects(run(await directory(t), storage([[]])), /empty source storage/i);
+  const store = storage([[row('/.trash/no-original.html', NOW)]]);
+  await assert.rejects(run(await directory(t), store), /trash.*original path/i);
+});
+
+it('reports a tombstone in an ambiguous cutoff second without allowing a delete', async (t) => {
+  const store = storage([[row('/.trash/deleted.html', new Date(SINCE), { 'doc-path': '/old.html' })]]);
+  const manifest = await run(await directory(t), store, { since: '2026-08-11T12:00:00.500Z' });
+  assert.equal(manifest.documents[0].change, 'refused');
+  assert.match(manifest.documents[0].reason, /cutoff second/i);
+});
+
 it('leaves no runnable manifest if the object changed between listing and download', async (t) => {
   const dir = await directory(t);
-  const store = storage([[row('/changed.html', NOW)]], { changed: `${PREFIX}changed.html` });
-  await assert.rejects(run(dir, store), /changed while exporting/);
+  const store = storage([[row('/changed.html', NOW), row('/untouched.html', NOW)]], { changed: `${PREFIX}changed.html` });
+  await assert.rejects(run(dir, store, { intervalMs: 20 }), /changed while exporting/);
+  assert.deepEqual(store.calls.filter(({ key }) => key !== undefined).map(({ key }) => key), [`${PREFIX}changed.html`]);
   await assert.rejects(fs.access(path.join(dir, 'manifest.json')), { code: 'ENOENT' });
 });
 
@@ -97,6 +129,14 @@ it('refuses a partial inventory rather than assuming an unlisted source path was
   const store = storage([[row('/.trash/deleted.html', NOW, { 'doc-path': '/old.html' })], [row('/old.html', OLD)]], { missingToken: true });
   await assert.rejects(run(dir, store), /truncated.*continuation token/i);
   assert.equal(store.calls.length, 1);
+  await assert.rejects(fs.access(path.join(dir, 'manifest.json')), { code: 'ENOENT' });
+});
+
+it('does not fetch another S3 key or publish a manifest after a throttled read', async (t) => {
+  const dir = await directory(t);
+  const store = storage([[row('/first.html', NOW), row('/second.html', NOW), row('/third.html', NOW)]], { fail: `${PREFIX}first.html` });
+  await assert.rejects(run(dir, store, { intervalMs: 20 }), /HTTP 429/);
+  assert.deepEqual(store.calls.filter(({ key }) => key !== undefined).map(({ key }) => key), [`${PREFIX}first.html`]);
   await assert.rejects(fs.access(path.join(dir, 'manifest.json')), { code: 'ENOENT' });
 });
 
@@ -126,4 +166,40 @@ it('spaces starts globally and never dispatches a queued read after the first 42
   timer();
   assert.deepEqual((await settled).map(({ status }) => status), ['fulfilled', 'rejected', 'rejected']);
   assert.deepEqual(started, [0, 200]);
+});
+
+it('spaces HTTP starts even after the SDK releases concurrent credentials', async (t) => {
+  const started = [];
+  const transport = paceTransport({
+    async handle() {
+      started.push(performance.now());
+      return { response: { statusCode: 200, headers: {}, body: Readable.from([Buffer.from('test')]) } };
+    },
+  }, 20);
+  const credentials = delay(30, { accessKeyId: 'example', secretAccessKey: 'example' });
+  const sdk = new S3Client({ region: 'us-east-1', credentials: () => credentials, requestHandler: transport });
+  t.after(() => sdk.destroy());
+  await Promise.all(['one', 'two', 'three'].map((Key) => sdk.send(new GetObjectCommand({ Bucket: 'example', Key }))));
+  assert.equal(started.length, 3);
+  assert.ok(started.slice(1).every((start, i) => start - started[i] >= 18));
+});
+
+it('aborts an active body read when a second storage request is throttled', async (t) => {
+  const first = row('/first.html', NOW);
+  const second = row('/second.html', NOW);
+  const store = storage([[first, second]], { fail: second.Key });
+  const send = store.client.send.bind(store.client);
+  let bodyAborted = false;
+  store.client.send = async (command, { abortSignal } = {}) => {
+    const response = await send(command);
+    if (command.input.Key !== first.Key) return response;
+    return { ...response, Body: { transformToByteArray: () => new Promise((resolve, reject) => {
+      abortSignal.addEventListener('abort', () => {
+        bodyAborted = true;
+        reject(abortSignal.reason);
+      }, { once: true });
+    }) } };
+  };
+  await assert.rejects(run(await directory(t), store, { intervalMs: 10 }), /HTTP 429/);
+  assert.ok(bodyAborted);
 });

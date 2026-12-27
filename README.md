@@ -507,19 +507,34 @@ node bin/way-back.js export example/site example/site \
   --since 2026-10-11T19:00:00Z --out analysis/example/site/way-back
 ```
 
-The export reads saves that weren't previewed, including files in hidden folders. It checks
-the history of pages and sheets whose dates predate the switch, because copies can keep the
-original date. Let the Helix 6 activity log catch up before exporting. The tool lists trash
-entries only if the original path no longer exists. Purged trash, inaccessible paths and old
-dates on binary copies can leave out changes. `--path /file.html` (repeatable) exports known
-files regardless of date. If the source API normalizes a name to another file, the tool refuses
-to use those bytes. Use a complete local `bin/dump.js -b hlx6` dump with `--snapshot <dump-dir>`
-for exact keys. `--path` and `--snapshot` export current files only, without deletions.
+For a cutover window, add `--s3`. Use a site-scoped AWS profile with list and read access to
+the site's prefix in `helix-source-bus`. It lists exact keys and uses
+S3's write time, so copies appear even when they keep older `doc-last-modified` metadata. It
+fetches only changed files and recent trash. The default is five request starts per second
+across lists and reads (`--rate 1` through `--rate 5`). The export stops on an error, including
+throttling, and does not publish a manifest for an incomplete run. Keep writers stopped for
+the whole listing and download. At five requests per second, 3,000 requests take about ten
+minutes before transfer time. Plan the window around changed files, recent trash and list pages.
+
+Without `--s3`, the source API checks the history of pages and sheets whose dates predate the
+switch. This is slower on large sites and relies on activity records arriving. The site log
+can help explain a change, but its delivery is asynchronous and bulk entries can omit file
+details. Neither export depends on preview. They list trash entries only if the original
+path no longer exists. Don't purge trash during the rollback window; compare with a cutover
+inventory if a deletion might already have been purged. The API path can miss older dates on
+binary copies and paths the caller can't read. It refuses bytes if the API normalized the
+requested filename to another file.
+
+`--path /file.html` (repeatable) exports exact requested files regardless of date. A complete
+local `bin/dump.js -b hlx6` dump also works with `--snapshot <dump-dir>`. `--path` and
+`--snapshot` export current files only, without deletions.
 
 The forward tool now keeps paths unchanged. To undo renames from an earlier migration, pass
 `--map paths.json` with source paths as keys and original DA paths as values. Use decoded,
 site-relative names such as `{ "/new-name.html": "/original name.html" }`. The restore encodes
-names for DA and refuses paths that resolve to the same name. `--prefix /rehearsal` puts a test
+names for DA and refuses paths that resolve to the same name. The S3 export checks these
+against unchanged keys too. If a storage key contains a percent escape, map it explicitly:
+`{ "/annual%20report.html": "/annual report.html" }`. `--prefix /rehearsal` puts a test
 restore under one DA folder. The manifest binds the export to one exact destination site.
 
 HTML, sheets and SVG keep their content apart from URL changes. Relative `media_` links become

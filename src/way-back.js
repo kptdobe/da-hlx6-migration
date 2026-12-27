@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
 import { readDump } from './dump.js';
+import { fromStorage } from './way-back-storage.js';
 import { assertDocument, assertSite, convertSource, daPath, encodePath } from './way-back-content.js';
 
 const ID = /^[a-z0-9_-]+$/i;
@@ -188,7 +189,7 @@ function checkPaths(documents, prefix = '') {
 /** Export source bytes and an explicit restore manifest. This function never sends mutations. */
 export async function exportWayBack({
   dir, source, target, since, files = [], pathMap = {}, imageMappings = [], snapshot,
-  prefix = '', mediaBase, log = () => {}, ...http
+  storage, onStorageProgress, prefix = '', mediaBase, log = () => {}, ...http
 }) {
   assertSite(source);
   assertSite(target);
@@ -197,17 +198,17 @@ export async function exportWayBack({
   if (mediaBase && new URL(mediaBase).origin !== mediaBase) throw new Error('Media base must be an HTTPS origin');
   if (mediaBase && !mediaBase.startsWith('https://')) throw new Error('Media base must be an HTTPS origin');
   await fs.mkdir(dir, { mode: 0o700 });
-  const entries = snapshot ? await fromDump(snapshot, source, date, files)
-    : await fromSourceBus(sourceClient(client(http), source), date, files);
   const manifest = { version: 1, source, target, since, prefix: targetPrefix, documents: [] };
-  entries.sort((a, b) => a.file.localeCompare(b.file));
-  for (const { file, contentType, body, deleted } of entries) {
+  async function makeRow({ file, contentType, body, deleted, lastModified, trashPath, refusal }) {
     const mapped = Object.hasOwn(pathMap, file) ? pathMap[file] : file;
-    const row = { path: file, targetPath: `${prefix}${mapped}`, change: deleted ? 'deleted' : 'upsert' };
-    if (isStructuredContent(file, contentType, body)
+    const row = {
+      path: file, targetPath: `${prefix}${mapped}`, change: deleted ? 'deleted' : 'upsert',
+      ...(lastModified && { lastModified }), ...(trashPath && { trashPath }),
+    };
+    if (refusal || isStructuredContent(file, contentType, body)
       || ((versionable(file) || versionable(mapped)) && path.extname(file).toLowerCase() !== path.extname(mapped).toLowerCase())) {
       row.change = 'refused';
-      row.reason = 'Structured content and path maps that change document format need manual conversion';
+      row.reason = refusal || 'Structured content and path maps that change document format need manual conversion';
     } else if (!deleted) {
       if (!contentType || !TYPE.test(contentType)) throw new Error(`Missing or invalid content type for ${file}`);
       const converted = convertSource(body, contentType, {
@@ -218,10 +219,22 @@ export async function exportWayBack({
       if (contentType.startsWith('text/html') && /about:error/.test(converted.toString('utf8'))) row.warning = 'Source already contains about:error';
       await fs.writeFile(path.join(dir, row.sha256), converted, { mode: 0o600 });
     }
-    log(row);
-    manifest.documents.push(row);
+    return row;
   }
+  if (snapshot && storage) throw new Error('Choose either a local snapshot or live source storage');
+  if (storage) {
+    manifest.documents = await fromStorage({
+      client: storage, source, since: date, files, pathMap, onEntry: makeRow,
+      intervalMs: http.intervalMs, onProgress: onStorageProgress,
+    });
+  } else {
+    const entries = snapshot ? await fromDump(snapshot, source, date, files)
+      : await fromSourceBus(sourceClient(client(http), source), date, files);
+    for (const entry of entries) manifest.documents.push(await makeRow(entry));
+  }
+  manifest.documents.sort((a, b) => a.path.localeCompare(b.path));
   checkPaths(manifest.documents, targetPrefix);
+  manifest.documents.forEach(log);
   await fs.writeFile(path.join(dir, MANIFEST), JSON.stringify(manifest, null, 2), { mode: 0o600 });
   return manifest;
 }
