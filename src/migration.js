@@ -363,7 +363,7 @@ export function hasStructuredContent(objects) {
     || (object.body?.includes(DA_FORM) && object.body.includes(SCHEMA_NAME))));
 }
 
-function parseSrcset(value) {
+export function parseSrcset(value) {
   const candidates = [];
   let position = 0;
   while (position < value.length) {
