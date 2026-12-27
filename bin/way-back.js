@@ -60,6 +60,10 @@ try {
         token: storage || values.snapshot ? undefined : await token(), log: printing,
       });
       console.log(`Exported ${manifest.documents.length} records in ${((performance.now() - started) / 1000).toFixed(1)} s to ${values.out}`);
+      if (manifest.uncheckedFolders.length) {
+        console.warn(`Folders not checked: ${manifest.uncheckedFolders.length}. Review them or re-export with --s3.`);
+        for (const { path, status, reason } of manifest.uncheckedFolders) console.warn(`  ${path}: HTTP ${status}, ${reason}`);
+      }
     } finally {
       storage?.destroy();
     }

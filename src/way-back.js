@@ -57,8 +57,15 @@ function sourceClient(get, source) {
   return (file, options) => get(`${base}${encodePath(file)}`, options);
 }
 
-async function listFolder(get, dir) {
-  const response = await expectStatus(await get(dir), dir === '/' ? [200] : [200, 404], `List ${dir}`);
+async function listFolder(get, dir, uncheckedFolders) {
+  const response = await get(dir);
+  const reason = response.headers.get('x-error');
+  if (response.status === 400 && reason === '[admin] Invalid folder path') {
+    await response.body?.cancel();
+    uncheckedFolders.push({ path: dir, status: response.status, reason });
+    return null;
+  }
+  await expectStatus(response, dir === '/' ? [200] : [200, 404], `List ${dir}`);
   if (response.status === 404) {
     await response.body?.cancel();
     return [];
@@ -71,11 +78,11 @@ async function listFolder(get, dir) {
   });
 }
 
-async function listHlx6(get, root = '/') {
+async function listHlx6(get, uncheckedFolders, root = '/') {
   const documents = [];
   const dirs = [root];
   for (const dir of dirs) {
-    for (const row of await listFolder(get, dir)) {
+    for (const row of (await listFolder(get, dir, uncheckedFolders)) ?? []) {
       if (row.folder) dirs.push(`${row.file}/`);
       else documents.push(row);
     }
@@ -105,23 +112,26 @@ async function readHlx6(get, { file, id }) {
   return response;
 }
 
-async function requestedFiles(get, files) {
+async function requestedFiles(get, files, uncheckedFolders) {
   const folders = new Map();
   const result = [];
   for (const file of files) {
     assertDocument(file);
     const folder = file.slice(0, file.lastIndexOf('/') + 1);
-    if (!folders.has(folder)) folders.set(folder, await listFolder(get, folder));
-    const row = folders.get(folder).find((entry) => !entry.folder && entry.file === file);
+    if (!folders.has(folder)) folders.set(folder, await listFolder(get, folder, uncheckedFolders));
+    const listing = folders.get(folder);
+    if (listing === null) continue;
+    const row = listing.find((entry) => !entry.folder && entry.file === file);
     if (!row) throw new Error(`Source did not list the exact path ${file}; use an exact-key Helix 6 snapshot`);
     result.push(row);
   }
   return result;
 }
 
-async function fromSourceBus(get, since, files) {
+async function fromSourceBus(get, since, files, uncheckedFolders) {
   const entries = [];
-  const documents = files.length ? await requestedFiles(get, files) : await listHlx6(get);
+  const documents = files.length ? await requestedFiles(get, files, uncheckedFolders)
+    : await listHlx6(get, uncheckedFolders);
   for (const row of documents) {
     if (!files.length && !await changedSince(get, row, since, ['copy', 'create', 'edit'])) continue;
     assertDocument(row.file);
@@ -131,7 +141,7 @@ async function fromSourceBus(get, since, files) {
   if (files.length) return entries;
 
   const present = new Set(documents.map(({ file }) => file));
-  for (const row of await listHlx6(get, '/.trash/')) {
+  for (const row of await listHlx6(get, uncheckedFolders, '/.trash/')) {
     if (!await changedSince(get, row, since, ['trash'])) continue;
     const tombstone = await readHlx6(get, row);
     const original = tombstone.headers.get('x-doc-path');
@@ -198,7 +208,7 @@ export async function exportWayBack({
   if (mediaBase && new URL(mediaBase).origin !== mediaBase) throw new Error('Media base must be an HTTPS origin');
   if (mediaBase && !mediaBase.startsWith('https://')) throw new Error('Media base must be an HTTPS origin');
   await fs.mkdir(dir, { mode: 0o700 });
-  const manifest = { version: 1, source, target, since, prefix: targetPrefix, documents: [] };
+  const manifest = { version: 1, source, target, since, prefix: targetPrefix, documents: [], uncheckedFolders: [] };
   async function makeRow({ file, contentType, body, deleted, lastModified, trashPath, refusal }) {
     const mapped = Object.hasOwn(pathMap, file) ? pathMap[file] : file;
     const row = {
@@ -229,7 +239,7 @@ export async function exportWayBack({
     });
   } else {
     const entries = snapshot ? await fromDump(snapshot, source, date, files)
-      : await fromSourceBus(sourceClient(client(http), source), date, files);
+      : await fromSourceBus(sourceClient(client(http), source), date, files, manifest.uncheckedFolders);
     for (const entry of entries) manifest.documents.push(await makeRow(entry));
   }
   manifest.documents.sort((a, b) => a.path.localeCompare(b.path));

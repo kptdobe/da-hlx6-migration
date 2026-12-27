@@ -523,7 +523,10 @@ details. Neither export depends on preview. They list trash entries only if the 
 path no longer exists. Don't purge trash during the rollback window; compare with a cutover
 inventory if a deletion might already have been purged. The API path can miss older dates on
 binary copies and paths the caller can't read. It refuses bytes if the API normalized the
-requested filename to another file.
+requested filename to another file. If the API rejects a folder name with `400 Invalid folder
+path`, the export continues and lists that subtree as not checked in `manifest.json` and the
+summary. Check those folders or re-export with `--s3` before relying on the export, especially
+for deletions. Other listing errors still stop the export.
 
 `--path /file.html` (repeatable) exports exact requested files regardless of date. A complete
 local `bin/dump.js -b hlx6` dump also works with `--snapshot <dump-dir>`. `--path` and
